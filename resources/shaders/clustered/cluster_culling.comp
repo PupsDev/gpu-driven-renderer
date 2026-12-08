@@ -1,0 +1,140 @@
+#version 460 core
+
+layout(local_size_x = 256,
+       local_size_y = 1,
+       local_size_z = 1) in;
+
+// Cluster metadata.
+struct GpuCluster {
+    vec4 sphere;
+
+    uint first_index;
+    uint index_count;
+
+    uint padding0;
+    uint padding1;
+};
+
+// Input buffer.
+layout(std430, binding = 0) readonly buffer ClusterBuffer {
+    GpuCluster clusters[];
+};
+
+// Indirect draw command.
+struct DrawElementsIndirectCommand {
+    uint count;
+    uint instance_count;
+    uint first_index;
+    int base_vertex;
+    uint base_instance;
+};
+
+// Output buffer.
+layout(std430, binding = 1) writeonly buffer CommandBuffer {
+    DrawElementsIndirectCommand commands[];
+};
+
+layout(std430, binding = 2) buffer StatisticsBuffer {
+    uint visible_clusters;
+    uint culled_clusters;
+    uint rendered_triangles;
+    uint total_clusters;
+} statistics;
+
+// Uniforms.
+uniform int u_cluster_count;
+uniform bool u_collect_statistics;
+uniform mat4 u_model;
+uniform float u_max_scale;
+
+uniform vec4 u_frustum_planes[6];
+
+uniform bool u_frustum_culling;
+
+
+// Conservative sphere-frustum intersection.
+bool IntersectsFrustum(vec3 center, float radius) {
+    // Invalid spheres must not cause incorrect culling.
+    if (radius < 0.0 ||
+        isnan(radius) ||
+        isinf(radius) ||
+        any(isnan(center)) ||
+        any(isinf(center))) {
+        return true;
+    }
+
+    for (int i = 0; i < 6; ++i) {
+        vec4 plane = u_frustum_planes[i];
+
+        float distance =
+            dot(plane.xyz, center) + plane.w;
+
+        if (distance < -radius) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+
+void main() {
+    uint cluster_id = gl_GlobalInvocationID.x;
+
+    // Ignore excess invocations.
+    if (cluster_id >= uint(u_cluster_count)) {
+        return;
+    }
+
+    GpuCluster cluster = clusters[cluster_id];
+
+    bool visible = cluster.index_count > 0u;
+
+    // Frustum culling.
+    if (visible && u_frustum_culling) {
+        vec3 world_center =
+            (u_model * vec4(cluster.sphere.xyz, 1.0)).xyz;
+
+        float world_radius =
+            cluster.sphere.w * u_max_scale;
+
+        // Preserve invalid-radius sentinel.
+        if (cluster.sphere.w < 0.0) {
+            world_radius = -1.0;
+        }
+
+        visible = IntersectsFrustum(world_center, world_radius);
+    }
+
+    // Generate the indirect draw command.
+    DrawElementsIndirectCommand command;
+
+    command.count = cluster.index_count;
+    command.instance_count = visible ? 1u : 0u;
+    command.first_index = cluster.first_index;
+    command.base_vertex = 0;
+    command.base_instance = cluster_id;
+
+    commands[cluster_id] = command;
+
+    // Ignore empty clusters.
+    if (cluster.index_count == 0u) {
+        return;
+    }
+
+    if (u_collect_statistics &&
+        cluster.index_count > 0u) {
+
+        atomicAdd(statistics.total_clusters, 1u);
+
+        if (visible) {
+            atomicAdd(statistics.visible_clusters, 1u);
+
+            atomicAdd(
+                statistics.rendered_triangles,
+                cluster.index_count / 3u);
+        } else {
+            atomicAdd(statistics.culled_clusters, 1u);
+        }
+    }
+}

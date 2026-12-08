@@ -1,0 +1,87 @@
+#include "ui/user_interface.h"
+
+#include <imgui.h>
+#include <imgui_impl_glfw.h>
+#include <imgui_impl_opengl3.h>
+
+#include <stdexcept>
+
+#include "application/application_settings.h"
+#include "platform/window.h"
+#include "ui/panels/renderer_panel.h"
+
+namespace renderer {
+
+UserInterface::UserInterface(const Window& window) {
+  IMGUI_CHECKVERSION();
+  ImGui::CreateContext();
+
+  ImGuiIO& io = ImGui::GetIO();
+  io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+
+  ImGui::StyleColorsDark();
+
+  if (!ImGui_ImplGlfw_InitForOpenGL(window.native_handle(), true)) {
+    ImGui::DestroyContext();
+    throw std::runtime_error("Failed to initialize ImGui GLFW backend");
+  }
+
+  if (!ImGui_ImplOpenGL3_Init("#version 460 core")) {
+    ImGui_ImplGlfw_Shutdown();
+    ImGui::DestroyContext();
+    throw std::runtime_error("Failed to initialize ImGui OpenGL backend");
+  }
+}
+
+UserInterface::~UserInterface() {
+  ImGui_ImplOpenGL3_Shutdown();
+  ImGui_ImplGlfw_Shutdown();
+  ImGui::DestroyContext();
+}
+
+void UserInterface::BeginFrame() {
+  ImGui_ImplOpenGL3_NewFrame();
+  ImGui_ImplGlfw_NewFrame();
+  ImGui::NewFrame();
+}
+
+void UserInterface::EndFrame() {
+  ImGui::Render();
+  ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+}
+bool UserInterface::WantsMouseCapture() const {
+  return ImGui::GetIO().WantCaptureMouse;
+}
+void UserInterface::DrawMainMenu() {
+  if (ImGui::BeginMainMenuBar()) {
+    if (ImGui::BeginMenu("File")) {
+      if (ImGui::MenuItem("Open mesh...")) {
+        file_browser_.Open();
+      }
+
+      ImGui::EndMenu();
+    }
+
+    ImGui::EndMainMenuBar();
+  }
+}
+std::optional<std::filesystem::path> UserInterface::GetSelectedMeshPath() {
+  return file_browser_.GetSelectedPath();
+}
+float UserInterface::scroll_offset() const { return ImGui::GetIO().MouseWheel; }
+void UserInterface::Draw(ApplicationSettings& settings, Scene& scene,
+                         const AssetManager& assets,
+                         const RenderStatistics& statistics) {
+  DrawMainMenu();
+  DrawApplicationPanel(settings);
+
+  DrawRendererPanel(settings.rendering);
+
+  scene_panel_.Draw(scene, assets);
+
+  statistics_panel_.Draw(statistics);
+
+  file_browser_.Draw();
+}
+
+}  // namespace renderer

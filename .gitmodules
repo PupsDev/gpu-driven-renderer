@@ -1,0 +1,3 @@
+[submodule "deps/imgui_filebrowser"]
+	path = deps/imgui_filebrowser
+	url = https://github.com/AirGuanZ/imgui-filebrowser.git
