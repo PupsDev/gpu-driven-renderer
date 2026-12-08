@@ -50,7 +50,9 @@ uniform float u_max_scale;
 uniform vec4 u_frustum_planes[6];
 
 uniform bool u_frustum_culling;
-
+uniform uint u_first_cluster;
+uniform uint u_first_index;
+uniform int u_base_vertex;
 
 // Conservative sphere-frustum intersection.
 bool IntersectsFrustum(vec3 center, float radius) {
@@ -86,7 +88,9 @@ void main() {
         return;
     }
 
-    GpuCluster cluster = clusters[cluster_id];
+    //GpuCluster cluster = clusters[cluster_id];
+    GpuCluster cluster =
+        clusters[u_first_cluster + cluster_id];
 
     bool visible = cluster.index_count > 0u;
 
@@ -111,8 +115,10 @@ void main() {
 
     command.count = cluster.index_count;
     command.instance_count = visible ? 1u : 0u;
-    command.first_index = cluster.first_index;
-    command.base_vertex = 0;
+    //command.first_index = cluster.first_index;
+    //command.base_vertex = 0;
+    command.first_index = u_first_index + cluster.first_index;
+    command.base_vertex = u_base_vertex;
     command.base_instance = cluster_id;
 
     commands[cluster_id] = command;

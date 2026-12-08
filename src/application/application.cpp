@@ -120,7 +120,36 @@ void Application::Run() {
     window_->SwapBuffers();
   }
 }
+void Application::PrepareRenderingResources() {
+  // Reclaim GPU memory from completed releases.
+  asset_manager_.CollectGarbage();
 
+  const auto& rendering = settings_.rendering;
+  const auto mode = rendering.clustered.submission_mode;
+  const bool requires_pool =
+      mode == ClusterSubmissionMode::kIndirectGpuPooled ||
+      mode == ClusterSubmissionMode::kIndirectGpuScene;
+
+  if (!requires_pool) {
+    return;
+  }
+
+  for (const MeshInstance& instance : scene_.instances()) {
+    if (!instance.visible) {
+      continue;
+    }
+
+    if (!asset_manager_.HasMesh(instance.asset_id)) {
+      continue;
+    }
+
+    if (!asset_manager_.HasClusters(instance.asset_id)) {
+      continue;
+    }
+
+    asset_manager_.BuildPooledGeometry(instance.asset_id);
+  }
+}
 void Application::Update(float delta_time) {
   if (settings_.vsync != applied_vsync_) {
     window_->set_vsync(settings_.vsync);
@@ -146,6 +175,7 @@ void Application::Update(float delta_time) {
       std::cerr << "Failed to load mesh: " << e.what() << '\n';
     }
   }
+  PrepareRenderingResources();
 }
 
 void Application::Render(float delta_time) {

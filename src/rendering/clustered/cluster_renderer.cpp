@@ -12,6 +12,9 @@
 #include "geometry/frustum.h"
 #include "graphics/shader.h"
 #include "graphics/shader_library.h"
+#include "rendering/clustered/gpu_cluster.h"
+#include "rendering/geometry/geometry_allocation.h"
+#include "rendering/geometry/geometry_pool.h"
 #include "rendering/lighting.h"
 #include "rendering/render_context.h"
 #include "rendering/render_settings.h"
@@ -47,9 +50,16 @@ ClusterRenderer::ClusterRenderer(ShaderLibrary& shader_library)
   shader_library_.Load("cluster_indirect",
                        "resources/shaders/clustered/cluster_indirect.vert",
                        "resources/shaders/clustered/cluster_indirect.frag");
-
+  shader_library_.Load(
+      "cluster_indirect_scene",
+      "resources/shaders/clustered/cluster_indirect_scene.vert",
+      "resources/shaders/clustered/cluster_indirect.frag");
   shader_library_.LoadCompute(
       "cluster_culling", "resources/shaders/clustered/cluster_culling.comp");
+
+  shader_library_.LoadCompute(
+      "cluster_culling_scene",
+      "resources/shaders/clustered/cluster_culling_scene.comp");
 }
 void ClusterRenderer::Render(const RenderContext& context,
                              RenderStatistics& statistics) {
@@ -66,9 +76,241 @@ void ClusterRenderer::Render(const RenderContext& context,
       // Temporary fallback until GPU culling is implemented.
       RenderIndirectGpu(context, statistics);
       break;
+
+    case ClusterSubmissionMode::kIndirectGpuPooled:
+      RenderIndirectGpuPooled(context, statistics);
+      break;
+    case ClusterSubmissionMode::kIndirectGpuScene:
+      RenderIndirectGpuScene(context, statistics);
+      break;
   }
 }
 
+void ClusterRenderer::RenderIndirectGpuScene(const RenderContext& context,
+                                             RenderStatistics& statistics) {
+  if (!context.assets.HasGeometryPool()) {
+    return;
+  }
+
+  if (context.framebuffer_width <= 0 || context.framebuffer_height <= 0) {
+    return;
+  }
+
+  constexpr GLuint kClusterBinding = 0;
+  constexpr GLuint kCommandBinding = 1;
+  constexpr GLuint kStatisticsBinding = 2;
+
+  constexpr std::uint64_t kStatisticsInterval = 10;
+
+  const auto& settings = context.settings.clustered;
+
+  const GeometryPool& pool = context.assets.GetGeometryPool();
+
+  Shader& compute_shader = shader_library_.Get("cluster_culling_scene");
+
+  Shader& render_shader = shader_library_.Get("cluster_indirect_scene");
+
+  // ----------------------------------------------------------
+  // Build GPU scene.
+  // ----------------------------------------------------------
+
+  gpu_scene_.Update(context.scene, context.assets);
+
+  for (const MeshInstance& instance : context.scene.instances()) {
+    ++statistics.total_instances;
+
+    if (!context.assets.HasMesh(instance.asset_id)) {
+      continue;
+    }
+
+    const MeshAsset& asset = context.assets.GetMesh(instance.asset_id);
+
+    statistics.total_triangles += asset.mesh.geometry.nFaces;
+  }
+
+  if (gpu_scene_.empty()) {
+    statistics.visibility_counts_available = true;
+    return;
+  }
+
+  const std::size_t command_count = gpu_scene_.command_count();
+
+  const std::size_t workgroup_count = gpu_scene_.workgroup_count();
+
+  statistics.total_clusters = command_count;
+
+  // ----------------------------------------------------------
+  // Prepare global indirect command storage.
+  // ----------------------------------------------------------
+
+  gpu_indirect_draw_buffer_.Resize(command_count);
+
+  // ----------------------------------------------------------
+  // Camera and frustum.
+  // ----------------------------------------------------------
+
+  const float aspect_ratio = static_cast<float>(context.framebuffer_width) /
+                             context.framebuffer_height;
+
+  const glm::mat4 view = context.camera.GetViewMatrix();
+
+  const glm::mat4 projection = context.camera.GetProjectionMatrix(aspect_ratio);
+
+  const Frustum frustum = Frustum::FromMatrix(projection * view);
+
+  // ----------------------------------------------------------
+  // Asynchronous GPU statistics.
+  // ----------------------------------------------------------
+
+  bool collect_statistics = false;
+
+  if (settings.collect_gpu_statistics) {
+    GpuCullingStatistics gpu_statistics{};
+
+    if (gpu_statistics_readback_.TryRead(&gpu_statistics)) {
+      last_gpu_statistics_ = gpu_statistics;
+    }
+
+    const bool sample_this_frame =
+        (statistics_frame_counter_++ % kStatisticsInterval) == 0;
+
+    if (sample_this_frame) {
+      collect_statistics = gpu_statistics_readback_.BeginWrite();
+    }
+
+    if (collect_statistics) {
+      const GLuint zero = 0;
+
+      glClearNamedBufferData(gpu_statistics_readback_.id(), GL_R32UI,
+                             GL_RED_INTEGER, GL_UNSIGNED_INT, &zero);
+
+      gpu_statistics_readback_.BindAsStorage(kStatisticsBinding);
+    }
+  }
+
+  // ----------------------------------------------------------
+  // Compute shader uniforms.
+  // ----------------------------------------------------------
+
+  compute_shader.SetInt("u_frustum_culling", settings.frustum_culling ? 1 : 0);
+
+  compute_shader.SetInt("u_collect_statistics", collect_statistics ? 1 : 0);
+
+  for (std::size_t i = 0; i < frustum.planes.size(); ++i) {
+    compute_shader.SetVec4("u_frustum_planes[" + std::to_string(i) + "]",
+                           frustum.planes[i]);
+  }
+
+  // ----------------------------------------------------------
+  // Rendering shader uniforms.
+  // ----------------------------------------------------------
+
+  render_shader.SetMat4("u_view", view);
+  render_shader.SetMat4("u_projection", projection);
+
+  render_shader.SetInt("u_show_cluster_colors",
+                       settings.show_cluster_colors ? 1 : 0);
+
+  UploadLighting(render_shader, context.scene.lighting());
+
+  glPolygonMode(GL_FRONT_AND_BACK,
+                context.settings.wireframe ? GL_LINE : GL_FILL);
+
+  // ----------------------------------------------------------
+  // Bind global GPU resources.
+  // ----------------------------------------------------------
+
+  pool.Bind();
+
+  pool.BindClusterMetadata(kClusterBinding);
+
+  gpu_scene_.Bind();
+
+  gpu_indirect_draw_buffer_.BindAsStorage(kCommandBinding);
+
+  // Synchronize shader access when reusing GPU buffers.
+  glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+
+  // ----------------------------------------------------------
+  // Scene-wide GPU culling and command generation.
+  // ----------------------------------------------------------
+
+  compute_shader.Bind();
+
+  glDispatchCompute(static_cast<GLuint>(workgroup_count), 1, 1);
+
+  ++statistics.compute_dispatches;
+
+  // ----------------------------------------------------------
+  // Compute-to-draw synchronization.
+  // ----------------------------------------------------------
+
+  glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
+
+  // ----------------------------------------------------------
+  // Scene-wide indirect rendering.
+  // ----------------------------------------------------------
+
+  render_shader.Bind();
+
+  gpu_indirect_draw_buffer_.Bind();
+
+  glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, nullptr,
+                              static_cast<GLsizei>(command_count),
+                              sizeof(DrawElementsIndirectCommand));
+
+  // ----------------------------------------------------------
+  // Submission statistics.
+  // ----------------------------------------------------------
+
+  ++statistics.draw_calls;
+
+  statistics.draw_commands += command_count;
+
+  statistics.dispatched_instances = gpu_scene_.instance_count();
+
+  // ----------------------------------------------------------
+  // Finalize asynchronous GPU statistics.
+  // ----------------------------------------------------------
+
+  if (collect_statistics) {
+    gpu_statistics_readback_.EndWrite();
+  }
+
+  statistics.visibility_counts_available =
+      settings.collect_gpu_statistics && last_gpu_statistics_.has_value() &&
+      last_gpu_statistics_->total_clusters == command_count;
+
+  if (statistics.visibility_counts_available) {
+    const auto& result = *last_gpu_statistics_;
+
+    statistics.visible_clusters = result.visible_clusters;
+
+    statistics.culled_clusters = result.culled_clusters;
+
+    statistics.rendered_triangles = result.rendered_triangles;
+  }
+
+  // ----------------------------------------------------------
+  // Cleanup.
+  // ----------------------------------------------------------
+
+  gpu_indirect_draw_buffer_.Unbind();
+
+  gpu_scene_.Unbind();
+
+  pool.Unbind();
+
+  glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kClusterBinding, 0);
+
+  glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kCommandBinding, 0);
+
+  glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kStatisticsBinding, 0);
+
+  render_shader.Unbind();
+
+  glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+}
 void ClusterRenderer::RenderIndirectCpu(const RenderContext& context,
                                         RenderStatistics& statistics) {
   if (context.framebuffer_width <= 0 || context.framebuffer_height <= 0) {
@@ -211,6 +453,279 @@ void ClusterRenderer::RenderIndirectCpu(const RenderContext& context,
   shader.Unbind();
 }
 
+void ClusterRenderer::RenderIndirectGpuPooled(const RenderContext& context,
+                                              RenderStatistics& statistics) {
+  if (!context.assets.HasGeometryPool()) {
+    return;
+  }
+
+  if (context.framebuffer_width <= 0 || context.framebuffer_height <= 0) {
+    return;
+  }
+
+  constexpr GLuint kWorkgroupSize = 256;
+
+  constexpr GLuint kClusterBinding = 0;
+  constexpr GLuint kCommandBinding = 1;
+  constexpr GLuint kStatisticsBinding = 2;
+
+  constexpr std::uint64_t kStatisticsInterval = 10;
+
+  const auto& settings = context.settings.clustered;
+
+  const GeometryPool& pool = context.assets.GetGeometryPool();
+
+  Shader& render_shader = shader_library_.Get("cluster_indirect");
+
+  Shader& compute_shader = shader_library_.Get("cluster_culling");
+
+  // ----------------------------------------------------------
+  // Camera and frustum.
+  // ----------------------------------------------------------
+
+  const float aspect_ratio = static_cast<float>(context.framebuffer_width) /
+                             context.framebuffer_height;
+
+  const glm::mat4 view = context.camera.GetViewMatrix();
+
+  const glm::mat4 projection = context.camera.GetProjectionMatrix(aspect_ratio);
+
+  const Frustum frustum = Frustum::FromMatrix(projection * view);
+
+  // ----------------------------------------------------------
+  // Asynchronous GPU statistics.
+  // ----------------------------------------------------------
+
+  bool collect_statistics = false;
+
+  if (settings.collect_gpu_statistics) {
+    GpuCullingStatistics gpu_statistics{};
+
+    // Retrieve a previously completed sample.
+    if (gpu_statistics_readback_.TryRead(&gpu_statistics)) {
+      last_gpu_statistics_ = gpu_statistics;
+    }
+
+    // Sample statistics periodically.
+    const bool sample_this_frame =
+        (statistics_frame_counter_++ % kStatisticsInterval) == 0;
+
+    if (sample_this_frame) {
+      collect_statistics = gpu_statistics_readback_.BeginWrite();
+    }
+
+    if (collect_statistics) {
+      const GLuint zero = 0;
+
+      glClearNamedBufferData(gpu_statistics_readback_.id(), GL_R32UI,
+                             GL_RED_INTEGER, GL_UNSIGNED_INT, &zero);
+
+      gpu_statistics_readback_.BindAsStorage(kStatisticsBinding);
+    }
+  }
+
+  // ----------------------------------------------------------
+  // Compute shader configuration.
+  // ----------------------------------------------------------
+
+  compute_shader.SetInt("u_frustum_culling", settings.frustum_culling ? 1 : 0);
+
+  compute_shader.SetInt("u_collect_statistics", collect_statistics ? 1 : 0);
+
+  for (std::size_t i = 0; i < frustum.planes.size(); ++i) {
+    compute_shader.SetVec4("u_frustum_planes[" + std::to_string(i) + "]",
+                           frustum.planes[i]);
+  }
+
+  // ----------------------------------------------------------
+  // Rendering shader configuration.
+  // ----------------------------------------------------------
+
+  render_shader.SetMat4("u_view", view);
+  render_shader.SetMat4("u_projection", projection);
+
+  render_shader.SetInt("u_show_cluster_colors",
+                       settings.show_cluster_colors ? 1 : 0);
+
+  UploadLighting(render_shader, context.scene.lighting());
+
+  glPolygonMode(GL_FRONT_AND_BACK,
+                context.settings.wireframe ? GL_LINE : GL_FILL);
+
+  // ----------------------------------------------------------
+  // Bind shared geometry resources once.
+  // ----------------------------------------------------------
+
+  pool.Bind();
+
+  pool.BindClusterMetadata(kClusterBinding);
+
+  // ----------------------------------------------------------
+  // Instance traversal.
+  // ----------------------------------------------------------
+
+  for (const MeshInstance& instance : context.scene.instances()) {
+    ++statistics.total_instances;
+
+    if (!context.assets.HasMesh(instance.asset_id)) {
+      continue;
+    }
+
+    const MeshAsset& asset = context.assets.GetMesh(instance.asset_id);
+
+    statistics.total_triangles += asset.mesh.geometry.nFaces;
+
+    if (!instance.visible || !asset.clustered) {
+      continue;
+    }
+
+    if (!pool.Contains(asset.geometry_handle)) {
+      continue;
+    }
+
+    const GeometryAllocation& allocation =
+        pool.GetAllocation(asset.geometry_handle);
+
+    if (!allocation.HasClusters()) {
+      continue;
+    }
+
+    const std::uint32_t cluster_count = allocation.cluster_count;
+
+    if (cluster_count == 0) {
+      continue;
+    }
+
+    statistics.total_clusters += cluster_count;
+
+    // --------------------------------------------------------
+    // Instance transformation.
+    // --------------------------------------------------------
+
+    const glm::mat4 model = instance.transform.GetMatrix();
+
+    const glm::vec3 scale = glm::abs(instance.transform.scale);
+
+    const float max_scale = std::max({scale.x, scale.y, scale.z});
+
+    // --------------------------------------------------------
+    // Global geometry offsets.
+    // --------------------------------------------------------
+
+    const std::int32_t base_vertex = static_cast<std::int32_t>(
+        allocation.vertices.offset / sizeof(glm::vec3));
+
+    const std::uint32_t first_index = static_cast<std::uint32_t>(
+        allocation.clustered_indices.offset / sizeof(std::uint32_t));
+
+    const std::uint32_t first_cluster = static_cast<std::uint32_t>(
+        allocation.clusters.offset / sizeof(GpuCluster));
+
+    // --------------------------------------------------------
+    // Prepare indirect command storage.
+    // --------------------------------------------------------
+
+    gpu_indirect_draw_buffer_.Resize(cluster_count);
+
+    // Synchronize reuse of the indirect command buffer.
+    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+
+    // --------------------------------------------------------
+    // GPU command generation.
+    // --------------------------------------------------------
+
+    compute_shader.Bind();
+
+    compute_shader.SetInt("u_cluster_count", static_cast<int>(cluster_count));
+
+    compute_shader.SetMat4("u_model", model);
+    compute_shader.SetFloat("u_max_scale", max_scale);
+
+    compute_shader.SetUInt("u_first_cluster", first_cluster);
+
+    compute_shader.SetUInt("u_first_index", first_index);
+
+    compute_shader.SetInt("u_base_vertex", base_vertex);
+
+    gpu_indirect_draw_buffer_.BindAsStorage(kCommandBinding);
+
+    const GLuint workgroup_count =
+        (cluster_count + kWorkgroupSize - 1) / kWorkgroupSize;
+
+    glDispatchCompute(workgroup_count, 1, 1);
+
+    // --------------------------------------------------------
+    // Compute-to-draw synchronization.
+    // --------------------------------------------------------
+
+    glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
+
+    // --------------------------------------------------------
+    // Indirect rendering.
+    // --------------------------------------------------------
+
+    render_shader.Bind();
+
+    render_shader.SetMat4("u_model", model);
+
+    gpu_indirect_draw_buffer_.Bind();
+
+    glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, nullptr,
+                                static_cast<GLsizei>(cluster_count),
+                                sizeof(DrawElementsIndirectCommand));
+
+    // --------------------------------------------------------
+    // CPU-side submission statistics.
+    // --------------------------------------------------------
+
+    ++statistics.draw_calls;
+    ++statistics.compute_dispatches;
+    ++statistics.dispatched_instances;
+
+    statistics.draw_commands += cluster_count;
+  }
+
+  // ----------------------------------------------------------
+  // Finalize asynchronous GPU statistics.
+  // ----------------------------------------------------------
+
+  if (collect_statistics) {
+    gpu_statistics_readback_.EndWrite();
+  }
+
+  statistics.visibility_counts_available =
+      settings.collect_gpu_statistics && last_gpu_statistics_.has_value();
+
+  if (statistics.visibility_counts_available) {
+    const GpuCullingStatistics& result = *last_gpu_statistics_;
+
+    statistics.visible_clusters = result.visible_clusters;
+
+    statistics.culled_clusters = result.culled_clusters;
+
+    statistics.rendered_triangles = result.rendered_triangles;
+
+    statistics.total_clusters = result.total_clusters;
+  }
+
+  // ----------------------------------------------------------
+  // Cleanup.
+  // ----------------------------------------------------------
+
+  gpu_indirect_draw_buffer_.Unbind();
+
+  glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kClusterBinding, 0);
+
+  glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kCommandBinding, 0);
+
+  glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kStatisticsBinding, 0);
+
+  pool.Unbind();
+
+  render_shader.Unbind();
+
+  glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+}
 void ClusterRenderer::RenderIndirectGpu(const RenderContext& context,
                                         RenderStatistics& statistics) {
   if (context.framebuffer_width <= 0 || context.framebuffer_height <= 0) {
@@ -249,7 +764,9 @@ void ClusterRenderer::RenderIndirectGpu(const RenderContext& context,
   // ----------------------------------------------------------
 
   compute_shader.SetInt("u_frustum_culling", settings.frustum_culling ? 1 : 0);
-
+  compute_shader.SetUInt("u_first_cluster", 0);
+  compute_shader.SetUInt("u_first_index", 0);
+  compute_shader.SetInt("u_base_vertex", 0);
   for (std::size_t i = 0; i < frustum.planes.size(); ++i) {
     compute_shader.SetVec4("u_frustum_planes[" + std::to_string(i) + "]",
                            frustum.planes[i]);

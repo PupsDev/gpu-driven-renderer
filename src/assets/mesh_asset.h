@@ -10,6 +10,7 @@
 #include "geometry/mesh.h"
 #include "rendering/clustered/clustered_representation.h"
 #include "rendering/conventional/gpu_mesh.h"
+#include "rendering/geometry/geometry_handle.h"
 
 namespace renderer {
 
@@ -27,6 +28,9 @@ struct MeshAsset {
 
   // Optional clustered representation.
   std::unique_ptr<ClusteredRepresentation> clustered;
+
+  // Pooled GPU representation.
+  GeometryHandle geometry_handle = kInvalidGeometryHandle;
 };
 
 }  // namespace renderer

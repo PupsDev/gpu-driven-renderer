@@ -3,18 +3,23 @@
 
 #include <filesystem>
 #include <memory>
+#include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "assets/asset_id.h"
 #include "assets/mesh_asset.h"
 #include "assets/readers/obj_reader.h"
 #include "processing/partitioning/mesh_partitioner.h"
+#include "rendering/geometry/geometry_pool.h"
+
 namespace renderer {
 
 class AssetManager {
  public:
   AssetManager() = default;
 
+  // Mesh management.
   AssetId LoadMesh(const std::filesystem::path& path);
 
   std::vector<AssetId> ImportObj(const std::filesystem::path& path,
@@ -25,19 +30,43 @@ class AssetManager {
 
   bool HasMesh(AssetId id) const;
 
+  // Clustered representations.
   void BuildClusters(AssetId id, const PartitionSettings& settings = {});
 
   bool HasClusters(AssetId id) const;
 
   void RemoveClusters(AssetId id);
 
+  // Pooled geometry.
+  void InitializeGeometryPool();
+
+  void BuildPooledGeometry(AssetId id);
+
+  void ReleasePooledGeometry(AssetId id);
+
+  [[nodiscard]] bool HasGeometryPool() const;
+
+  [[nodiscard]] bool HasPooledGeometry(AssetId id) const;
+
+  GeometryPool& GetGeometryPool();
+
+  const GeometryPool& GetGeometryPool() const;
+
+  // Resource management.
+  void CollectGarbage();
+
   void Clear();
 
  private:
   AssetId RegisterMesh(Mesh mesh, const std::string& name,
                        const std::filesystem::path& path);
+
   AssetId next_id_ = 1;
 
+  // Shared GPU geometry storage.
+  std::unique_ptr<GeometryPool> geometry_pool_;
+
+  // Registered mesh assets.
   std::unordered_map<AssetId, std::unique_ptr<MeshAsset>> meshes_;
 
   std::unordered_map<std::filesystem::path, AssetId> path_to_id_;
@@ -45,4 +74,4 @@ class AssetManager {
 
 }  // namespace renderer
 
-#endif
+#endif  // RENDERER_ASSETS_ASSET_MANAGER_H_

@@ -26,6 +26,7 @@ class Shader {
   void Unbind() const;
 
   void SetInt(const std::string& name, int value);
+  void SetUInt(const std::string& name, std::uint32_t value);
 
   void SetFloat(const std::string& name, float value);
 

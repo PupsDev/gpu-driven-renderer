@@ -33,7 +33,7 @@ class Application {
   void LoadMesh(const std::filesystem::path& path);
   void Initialize();
   void Shutdown();
-
+  void PrepareRenderingResources();
   void Update(float delta_time);
   void Render(float delta_time);
 

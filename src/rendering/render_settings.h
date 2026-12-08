@@ -6,7 +6,13 @@ namespace renderer {
 enum class RenderMode { kConventional, kClustered, kHlod };
 
 enum class SphereDisplayMode { kWireframe, kSolid, kTransparent };
-enum class ClusterSubmissionMode { kDirect, kIndirectCpu, kIndirectGpu };
+enum class ClusterSubmissionMode {
+  kDirect,
+  kIndirectCpu,
+  kIndirectGpu,
+  kIndirectGpuPooled,
+  kIndirectGpuScene
+};
 
 struct ClusterRenderSettings {
   bool show_cluster_colors = true;

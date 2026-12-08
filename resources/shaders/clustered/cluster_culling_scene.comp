@@ -1,0 +1,243 @@
+#version 460 core
+
+layout(local_size_x = 256) in;
+
+// ============================================================
+// GPU structures.
+// ============================================================
+
+struct GpuCluster {
+    vec4 sphere;
+
+    uint first_index;
+    uint index_count;
+
+    uint padding0;
+    uint padding1;
+};
+
+struct GpuInstance {
+    mat4 model;
+
+    uint first_cluster;
+    uint cluster_count;
+    uint first_index;
+    int base_vertex;
+
+    uint first_command;
+    float max_scale;
+    uint padding0;
+    uint padding1;
+};
+
+struct GpuWorkgroup {
+    uint instance_id;
+    uint first_local_cluster;
+};
+
+struct GpuDrawData {
+    uint instance_id;
+    uint cluster_id;
+};
+
+struct DrawElementsIndirectCommand {
+    uint count;
+    uint instance_count;
+    uint first_index;
+    int base_vertex;
+    uint base_instance;
+};
+
+// ============================================================
+// Storage buffers.
+// ============================================================
+
+layout(std430, binding = 0) readonly buffer ClusterBuffer {
+    GpuCluster clusters[];
+};
+
+layout(std430, binding = 1) writeonly buffer CommandBuffer {
+    DrawElementsIndirectCommand commands[];
+};
+
+layout(std430, binding = 2) buffer StatisticsBuffer {
+    uint visible_clusters;
+    uint culled_clusters;
+    uint rendered_triangles;
+    uint total_clusters;
+} statistics;
+
+layout(std430, binding = 3) readonly buffer InstanceBuffer {
+    GpuInstance instances[];
+};
+
+layout(std430, binding = 4) readonly buffer WorkgroupBuffer {
+    GpuWorkgroup workgroups[];
+};
+
+layout(std430, binding = 5) writeonly buffer DrawDataBuffer {
+    GpuDrawData draws[];
+};
+
+// ============================================================
+// Frame-level uniforms.
+// ============================================================
+
+uniform vec4 u_frustum_planes[6];
+
+uniform bool u_frustum_culling;
+uniform bool u_collect_statistics;
+
+// ============================================================
+// Frustum culling.
+// ============================================================
+
+bool IntersectsFrustum(vec3 center, float radius) {
+    // Conservatively accept invalid bounding spheres.
+    if (radius < 0.0 ||
+        isnan(radius) ||
+        isinf(radius) ||
+        any(isnan(center)) ||
+        any(isinf(center))) {
+        return true;
+    }
+
+    for (int i = 0; i < 6; ++i) {
+        vec4 plane = u_frustum_planes[i];
+
+        float distance =
+            dot(plane.xyz, center) + plane.w;
+
+        if (distance < -radius) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// ============================================================
+// Scene-wide culling and command generation.
+// ============================================================
+
+void main() {
+    // --------------------------------------------------------
+    // Identify the instance.
+    // --------------------------------------------------------
+
+    GpuWorkgroup workgroup =
+        workgroups[gl_WorkGroupID.x];
+
+    uint instance_id = workgroup.instance_id;
+
+    GpuInstance instance =
+        instances[instance_id];
+
+    // --------------------------------------------------------
+    // Identify the local cluster.
+    // --------------------------------------------------------
+
+    uint local_cluster_id =
+        workgroup.first_local_cluster +
+        gl_LocalInvocationID.x;
+
+    // Ignore unused invocations in the last workgroup
+    // of each instance.
+    if (local_cluster_id >= instance.cluster_count) {
+        return;
+    }
+
+    // --------------------------------------------------------
+    // Retrieve global cluster metadata.
+    // --------------------------------------------------------
+
+    uint global_cluster_id =
+        instance.first_cluster + local_cluster_id;
+
+    GpuCluster cluster =
+        clusters[global_cluster_id];
+
+    // --------------------------------------------------------
+    // Frustum culling.
+    // --------------------------------------------------------
+
+    bool visible = cluster.index_count > 0u;
+
+    if (visible && u_frustum_culling) {
+        vec3 world_center =
+            (instance.model *
+             vec4(cluster.sphere.xyz, 1.0)).xyz;
+
+        float world_radius =
+            cluster.sphere.w * instance.max_scale;
+
+        if (cluster.sphere.w < 0.0) {
+            world_radius = -1.0;
+        }
+
+        visible = IntersectsFrustum(
+            world_center,
+            world_radius);
+    }
+
+    // --------------------------------------------------------
+    // Determine the global command index.
+    // --------------------------------------------------------
+
+    uint command_id =
+        instance.first_command + local_cluster_id;
+
+    // --------------------------------------------------------
+    // Generate the indirect draw command.
+    // --------------------------------------------------------
+
+    DrawElementsIndirectCommand command;
+
+    command.count = cluster.index_count;
+
+    command.instance_count =
+        visible ? 1u : 0u;
+
+    command.first_index =
+        instance.first_index + cluster.first_index;
+
+    command.base_vertex =
+        instance.base_vertex;
+
+    command.base_instance = command_id;
+
+    commands[command_id] = command;
+
+    // --------------------------------------------------------
+    // Generate draw metadata for the vertex shader.
+    // --------------------------------------------------------
+
+    GpuDrawData draw_data;
+
+    draw_data.instance_id = instance_id;
+    draw_data.cluster_id = local_cluster_id;
+
+    draws[command_id] = draw_data;
+
+    // --------------------------------------------------------
+    // Optional GPU statistics.
+    // --------------------------------------------------------
+
+    if (u_collect_statistics &&
+        cluster.index_count > 0u) {
+
+        atomicAdd(statistics.total_clusters, 1u);
+
+        if (visible) {
+            atomicAdd(
+                statistics.visible_clusters, 1u);
+
+            atomicAdd(
+                statistics.rendered_triangles,
+                cluster.index_count / 3u);
+        } else {
+            atomicAdd(
+                statistics.culled_clusters, 1u);
+        }
+    }
+}

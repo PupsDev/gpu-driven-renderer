@@ -146,6 +146,9 @@ void Shader::Unbind() const { glUseProgram(0); }
 void Shader::SetInt(const std::string& name, int value) {
   glProgramUniform1i(id_, GetUniformLocation(name), value);
 }
+void Shader::SetUInt(const std::string& name, std::uint32_t value) {
+  glProgramUniform1ui(id_, GetUniformLocation(name), value);
+}
 
 void Shader::SetFloat(const std::string& name, float value) {
   glProgramUniform1f(id_, GetUniformLocation(name), value);

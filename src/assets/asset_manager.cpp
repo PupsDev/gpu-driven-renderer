@@ -7,6 +7,81 @@
 #include "processing/clustering/cluster_builder.h"
 
 namespace renderer {
+
+void AssetManager::InitializeGeometryPool() {
+  if (geometry_pool_) {
+    return;
+  }
+
+  constexpr std::size_t kMiB = 1024 * 1024;
+
+  geometry_pool_ =
+      std::make_unique<GeometryPool>(256 * kMiB,   // Vertex buffer.
+                                     1024 * kMiB,  // Index buffer.
+                                     32 * kMiB);   // Cluster metadata buffer.
+}
+void AssetManager::BuildPooledGeometry(AssetId id) {
+  MeshAsset& asset = GetMesh(id);
+
+  InitializeGeometryPool();
+
+  // Upload conventional geometry.
+  if (!HasPooledGeometry(id)) {
+    asset.geometry_handle = geometry_pool_->Upload(asset.mesh);
+  }
+
+  // Upload clustered geometry.
+  if (asset.clustered) {
+    const auto& allocation =
+        geometry_pool_->GetAllocation(asset.geometry_handle);
+
+    if (!allocation.HasClusters()) {
+      geometry_pool_->UploadClusters(asset.geometry_handle,
+                                     asset.clustered->mesh);
+    }
+  }
+}
+bool AssetManager::HasPooledGeometry(AssetId id) const {
+  if (!geometry_pool_ || !HasMesh(id)) {
+    return false;
+  }
+
+  const MeshAsset& asset = GetMesh(id);
+
+  return asset.geometry_handle != kInvalidGeometryHandle &&
+         geometry_pool_->Contains(asset.geometry_handle);
+}
+void AssetManager::ReleasePooledGeometry(AssetId id) {
+  MeshAsset& asset = GetMesh(id);
+
+  if (HasPooledGeometry(id)) {
+    geometry_pool_->Release(asset.geometry_handle);
+  }
+
+  asset.geometry_handle = kInvalidGeometryHandle;
+}
+void AssetManager::CollectGarbage() {
+  if (geometry_pool_) {
+    geometry_pool_->CollectGarbage();
+  }
+}
+bool AssetManager::HasGeometryPool() const { return geometry_pool_ != nullptr; }
+
+GeometryPool& AssetManager::GetGeometryPool() {
+  if (!geometry_pool_) {
+    throw std::logic_error("Geometry pool is not initialized");
+  }
+
+  return *geometry_pool_;
+}
+
+const GeometryPool& AssetManager::GetGeometryPool() const {
+  if (!geometry_pool_) {
+    throw std::logic_error("Geometry pool is not initialized");
+  }
+
+  return *geometry_pool_;
+}
 std::vector<AssetId> AssetManager::ImportObj(
     const std::filesystem::path& path, const ObjReaderSettings& settings) {
   const auto canonical_path = std::filesystem::canonical(path);
@@ -79,16 +154,22 @@ void AssetManager::BuildClusters(AssetId id,
     asset.mesh.BuildAdjacency();
   }
 
-  // Partition.
+  // Partition the mesh.
   const PartitionResult partition =
       MeshPartitioner::Partition(asset.mesh, settings);
 
   // Build clustered geometry.
   ClusteredMesh clustered_mesh = ClusterBuilder::Build(asset.mesh, partition);
 
-  // Upload and replace the old representation.
-  asset.clustered = std::make_unique<ClusteredRepresentation>(
+  // Construct and upload the new representation.
+  auto representation = std::make_unique<ClusteredRepresentation>(
       asset.mesh, std::move(clustered_mesh));
+
+  // Invalidate the outdated pooled representation.
+  ReleasePooledGeometry(id);
+
+  // Replace the previous clustered representation.
+  asset.clustered = std::move(representation);
 }
 
 bool AssetManager::HasClusters(AssetId id) const {

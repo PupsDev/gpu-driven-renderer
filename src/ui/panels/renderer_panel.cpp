@@ -31,8 +31,9 @@ void DrawRendererPanel(RenderSettings& settings) {
       auto& clustered = settings.clustered;
 
       // Submission strategy.
-      const char* submission_modes[] = {"Direct", "Indirect (CPU)",
-                                        "Indirect (GPU)"};
+      const char* submission_modes[] = {
+          "Direct", "Indirect (CPU)", "Indirect (GPU)", "Indirect Pooled (GPU)",
+          "Indirect Pooled Scene (GPU)"};
 
       int submission_mode = static_cast<int>(clustered.submission_mode);
 
@@ -41,7 +42,11 @@ void DrawRendererPanel(RenderSettings& settings) {
         clustered.submission_mode =
             static_cast<ClusterSubmissionMode>(submission_mode);
       }
-      if (clustered.submission_mode == ClusterSubmissionMode::kIndirectGpu) {
+      if (clustered.submission_mode == ClusterSubmissionMode::kIndirectGpu ||
+          clustered.submission_mode ==
+              ClusterSubmissionMode::kIndirectGpuPooled ||
+          clustered.submission_mode ==
+              ClusterSubmissionMode::kIndirectGpuScene) {
         ImGui::Checkbox("Collect GPU statistics",
                         &clustered.collect_gpu_statistics);
       }
