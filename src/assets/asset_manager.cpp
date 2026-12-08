@@ -4,6 +4,7 @@
 #include <utility>
 
 #include "assets/mesh_loader.h"
+#include "core/profilling/scoped_timer.h"
 #include "processing/clustering/cluster_builder.h"
 
 namespace renderer {
@@ -84,18 +85,32 @@ const GeometryPool& AssetManager::GetGeometryPool() const {
 }
 std::vector<AssetId> AssetManager::ImportObj(
     const std::filesystem::path& path, const ObjReaderSettings& settings) {
+  ScopedTimer total_timer("ImportObj");
+
   const auto canonical_path = std::filesystem::canonical(path);
 
-  ObjImportResult result = ObjReader::Read(canonical_path, settings);
+  ObjImportResult result;
+
+  // Read and parse the OBJ file.
+  {
+    ScopedTimer timer("OBJ parsing");
+
+    result = ObjReader::Read(canonical_path, settings);
+  }
 
   std::vector<AssetId> ids;
   ids.reserve(result.objects.size());
 
-  for (ObjObject& object : result.objects) {
-    const AssetId id =
-        RegisterMesh(std::move(object.mesh), object.name, canonical_path);
+  // Register mesh assets and upload GPU resources.
+  {
+    ScopedTimer timer("Asset registration");
 
-    ids.push_back(id);
+    for (ObjObject& object : result.objects) {
+      const AssetId id =
+          RegisterMesh(std::move(object.mesh), object.name, canonical_path);
+
+      ids.push_back(id);
+    }
   }
 
   return ids;
@@ -146,29 +161,43 @@ AssetId AssetManager::LoadMesh(const std::filesystem::path& path) {
 }
 void AssetManager::BuildClusters(AssetId id,
                                  const PartitionSettings& settings) {
+  ScopedTimer total_timer("BuildClusters");
+
   MeshAsset& asset = GetMesh(id);
 
-  // Build topology if necessary.
   if (asset.mesh.adjacency.dual_graph.size() !=
       static_cast<std::size_t>(asset.mesh.geometry.nFaces)) {
+    ScopedTimer timer("Build adjacency");
     asset.mesh.BuildAdjacency();
   }
 
-  // Partition the mesh.
-  const PartitionResult partition =
-      MeshPartitioner::Partition(asset.mesh, settings);
+  PartitionResult partition;
 
-  // Build clustered geometry.
-  ClusteredMesh clustered_mesh = ClusterBuilder::Build(asset.mesh, partition);
+  {
+    ScopedTimer timer("METIS partitioning");
 
-  // Construct and upload the new representation.
-  auto representation = std::make_unique<ClusteredRepresentation>(
-      asset.mesh, std::move(clustered_mesh));
+    partition = MeshPartitioner::Partition(asset.mesh, settings);
+  }
 
-  // Invalidate the outdated pooled representation.
+  ClusteredMesh clustered_mesh;
+
+  {
+    ScopedTimer timer("Cluster construction");
+
+    clustered_mesh = ClusterBuilder::Build(asset.mesh, partition);
+  }
+
+  std::unique_ptr<ClusteredRepresentation> representation;
+
+  {
+    ScopedTimer timer("Clustered GPU upload");
+
+    representation = std::make_unique<ClusteredRepresentation>(
+        asset.mesh, std::move(clustered_mesh));
+  }
+
   ReleasePooledGeometry(id);
 
-  // Replace the previous clustered representation.
   asset.clustered = std::move(representation);
 }
 

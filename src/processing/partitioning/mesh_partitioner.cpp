@@ -1,5 +1,6 @@
 #include "processing/partitioning/mesh_partitioner.h"
 
+#include <core/profilling/scoped_timer.h>
 #include <metis.h>
 
 #include <algorithm>
@@ -20,8 +21,7 @@ struct CsrGraph {
   std::vector<idx_t> adjncy;
 };
 
-CsrGraph BuildCsr(
-    const std::vector<std::vector<int>>& dual_graph) {
+CsrGraph BuildCsr(const std::vector<std::vector<int>>& dual_graph) {
   CsrGraph graph;
 
   const std::size_t node_count = dual_graph.size();
@@ -33,14 +33,12 @@ CsrGraph BuildCsr(
   for (std::size_t i = 0; i < node_count; ++i) {
     const std::size_t degree = dual_graph[i].size();
 
-    if (degree >
-        static_cast<std::size_t>(
-            std::numeric_limits<idx_t>::max() - graph.xadj[i])) {
+    if (degree > static_cast<std::size_t>(std::numeric_limits<idx_t>::max() -
+                                          graph.xadj[i])) {
       throw std::overflow_error("METIS adjacency overflow");
     }
 
-    graph.xadj[i + 1] =
-        graph.xadj[i] + static_cast<idx_t>(degree);
+    graph.xadj[i + 1] = graph.xadj[i] + static_cast<idx_t>(degree);
   }
 
   graph.adjncy.reserve(graph.xadj.back());
@@ -48,8 +46,7 @@ CsrGraph BuildCsr(
   // Flatten adjacency lists.
   for (const auto& neighbors : dual_graph) {
     for (int neighbor : neighbors) {
-      graph.adjncy.push_back(
-          static_cast<idx_t>(neighbor));
+      graph.adjncy.push_back(static_cast<idx_t>(neighbor));
     }
   }
 
@@ -58,12 +55,10 @@ CsrGraph BuildCsr(
 
 }  // namespace
 
-PartitionResult MeshPartitioner::Partition(
-    const Mesh& mesh,
-    const PartitionSettings& settings) {
+PartitionResult MeshPartitioner::Partition(const Mesh& mesh,
+                                           const PartitionSettings& settings) {
   if (settings.target_cluster_size <= 0) {
-    throw std::invalid_argument(
-        "Target cluster size must be positive");
+    throw std::invalid_argument("Target cluster size must be positive");
   }
 
   const int face_count = mesh.geometry.nFaces;
@@ -75,27 +70,21 @@ PartitionResult MeshPartitioner::Partition(
   const int target = settings.target_cluster_size;
 
   // Ceiling division without integer addition overflow.
-  const int partition_count =
-      1 + (face_count - 1) / target;
+  const int partition_count = 1 + (face_count - 1) / target;
 
-  return PartitionKWay(
-      mesh, partition_count, settings);
+  return PartitionKWay(mesh, partition_count, settings);
 }
 
 PartitionResult MeshPartitioner::PartitionKWay(
-    const Mesh& mesh,
-    int partition_count,
-    const PartitionSettings& settings) {
+    const Mesh& mesh, int partition_count, const PartitionSettings& settings) {
   const int face_count = mesh.geometry.nFaces;
 
   if (face_count == 0) {
     return {};
   }
 
-  if (partition_count <= 0 ||
-      partition_count > face_count) {
-    throw std::invalid_argument(
-        "Invalid partition count");
+  if (partition_count <= 0 || partition_count > face_count) {
+    throw std::invalid_argument("Invalid partition count");
   }
 
   PartitionResult result;
@@ -119,8 +108,7 @@ PartitionResult MeshPartitioner::PartitionKWay(
     // Compute edge cut from the dual graph.
     if (mesh.adjacency.dual_graph.size() !=
         static_cast<std::size_t>(face_count)) {
-      throw std::runtime_error(
-          "Mesh dual graph has not been built");
+      throw std::runtime_error("Mesh dual graph has not been built");
     }
 
     for (int i = 0; i < face_count; ++i) {
@@ -136,13 +124,15 @@ PartitionResult MeshPartitioner::PartitionKWay(
 
   const auto& dual_graph = mesh.adjacency.dual_graph;
 
-  if (dual_graph.size() !=
-      static_cast<std::size_t>(face_count)) {
-    throw std::runtime_error(
-        "Mesh dual graph has not been built");
+  if (dual_graph.size() != static_cast<std::size_t>(face_count)) {
+    throw std::runtime_error("Mesh dual graph has not been built");
   }
 
-  CsrGraph graph = BuildCsr(dual_graph);
+  CsrGraph graph;
+  {
+    ScopedTimer timer("Build CSR");
+    graph = BuildCsr(dual_graph);
+  }
 
   // METIS parameters.
   idx_t nvtxs = static_cast<idx_t>(face_count);
@@ -160,41 +150,32 @@ PartitionResult MeshPartitioner::PartitionKWay(
   options[METIS_OPTION_NUMBERING] = 0;
   options[METIS_OPTION_OBJTYPE] = METIS_OBJTYPE_CUT;
   options[METIS_OPTION_SEED] = settings.seed;
-  options[METIS_OPTION_NITER] =
-      settings.refinement_iterations;
-  options[METIS_OPTION_NCUTS] =
-      settings.number_of_cuts;
+  options[METIS_OPTION_NITER] = settings.refinement_iterations;
+  options[METIS_OPTION_NCUTS] = settings.number_of_cuts;
 
   options[METIS_OPTION_CONTIG] = 0;
 
   if (!std::isfinite(settings.imbalance_tolerance) ||
       settings.imbalance_tolerance <= 1.0f) {
-    throw std::invalid_argument(
-        "Imbalance tolerance must be greater than 1");
+    throw std::invalid_argument("Imbalance tolerance must be greater than 1");
   }
 
-  real_t imbalance =
-      static_cast<real_t>(settings.imbalance_tolerance);
+  real_t imbalance = static_cast<real_t>(settings.imbalance_tolerance);
 
-  const int status = METIS_PartGraphKway(
-      &nvtxs,
-      &ncon,
-      graph.xadj.data(),
-      graph.adjncy.data(),
-      nullptr,  // Vertex weights.
-      nullptr,  // Vertex sizes.
-      nullptr,  // Edge weights.
-      &nparts,
-      nullptr,  // Target partition weights.
-      &imbalance,
-      options,
-      &objective,
-      partition.data());
+  int status;
+
+  {
+    ScopedTimer timer("METIS_PartGraphKway");
+
+    status = METIS_PartGraphKway(&nvtxs, &ncon, graph.xadj.data(),
+                                 graph.adjncy.data(), nullptr, nullptr, nullptr,
+                                 &nparts, nullptr, &imbalance, options,
+                                 &objective, partition.data());
+  }
 
   if (status != METIS_OK) {
-    throw std::runtime_error(
-        "METIS partitioning failed: " +
-        std::to_string(status));
+    throw std::runtime_error("METIS partitioning failed: " +
+                             std::to_string(status));
   }
 
   // Compact partition IDs in case METIS produces empty parts.
@@ -206,8 +187,7 @@ PartitionResult MeshPartitioner::PartitionKWay(
     const idx_t cluster = partition[i];
 
     if (cluster < 0 || cluster >= nparts) {
-      throw std::runtime_error(
-          "METIS returned an invalid partition ID");
+      throw std::runtime_error("METIS returned an invalid partition ID");
     }
 
     if (remap[cluster] == -1) {
