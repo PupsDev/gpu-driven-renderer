@@ -1,10 +1,15 @@
 # Build files
 cmake-build-release-visual-studio/
+cmake-build-debug-visual-studio/
+
+ .clang-format
 
 # Dependencies
+deps/cmake-build-debug-visual-studio/
 deps/KHR/
 deps/glfw/
 deps/glm/
+deps/nlohmann/
 
 # Resources
 resources/models/
