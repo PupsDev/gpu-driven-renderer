@@ -1,0 +1,10 @@
+# Build files
+cmake-build-release-visual-studio/
+
+# Dependencies
+deps/KHR/
+deps/glfw/
+deps/glm/
+
+# Resources
+resources/models/
