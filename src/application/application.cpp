@@ -8,7 +8,10 @@
 #include "rendering/render_engine.h"
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
-
+#include <unordered_set>
+#include <functional>
+#include <filesystem>
+#include <utility>
 #include <iostream>
 #include <stdexcept>
 
@@ -16,6 +19,39 @@
 
 namespace renderer {
 
+
+void Application::ExportClusters(
+    const std::filesystem::path& path) {
+  std::vector<AssetId> ids;
+  std::unordered_set<AssetId> visited;
+
+  for (const auto& instance : scene_.instances()) {
+    const AssetId id = instance.asset_id;
+
+    if (!visited.insert(id).second) {
+      continue;
+    }
+
+    if (!asset_manager_.HasClusters(id)) {
+      std::cerr << "Asset has no clustered representation\n";
+      return;
+    }
+
+    ids.push_back(id);
+  }
+
+  if (ids.empty()) {
+    std::cerr << "No assets to export\n";
+    return;
+  }
+
+  if (!asset_manager_.ExportClusters(path, ids)) {
+    std::cerr << "Failed to export: " << path << '\n';
+    return;
+  }
+
+  std::cout << "Successfully exported: " << path << '\n';
+}
 Application::Application(const WindowConfig& config) : window_config_(config) {
   Initialize();
 }
@@ -57,6 +93,10 @@ void Application::Initialize() {
     lighting.lights = {key, fill, rim};
 
     user_interface_ = std::make_unique<UserInterface>(*window_);
+    user_interface_->SetExportCallback(
+    [this](const std::filesystem::path& path) {
+      ExportClusters(path);
+    });
     render_engine_ = std::make_unique<RenderEngine>();
 
   } catch (...) {
@@ -68,22 +108,40 @@ void Application::LoadMesh(const std::filesystem::path& path) {
   ObjReaderSettings import_settings;
 
   import_settings.mode = ObjImportMode::kSeparateObjects;
-
   import_settings.preallocate = true;
   import_settings.triangulate = false;
 
-  const auto ids = asset_manager_.ImportObj(path, import_settings);
+  const auto ids = asset_manager_.Import(path, import_settings);
+
+  if (ids.empty()) {
+    std::cerr << "Failed to import: " << path << '\n';
+    return;
+  }
+
+  // Identify assets requiring preprocessing.
+  std::vector<AssetId> pending_ids;
+  pending_ids.reserve(ids.size());
 
   for (AssetId id : ids) {
-    // Build the clustered representation.
     if (!asset_manager_.HasClusters(id)) {
-      asset_manager_.BuildClusters(id, settings_.partitioning);
+      pending_ids.push_back(id);
     }
+  }
+
+  // Preprocess only when necessary.
+  if (!pending_ids.empty()) {
+    asset_manager_.BuildClustersParallel(
+        pending_ids, settings_.partitioning);
+  }
+
+  // Add instances to the scene.
+  for (AssetId id : ids) {
     const MeshAsset& asset = asset_manager_.GetMesh(id);
 
     scene_.AddMesh(id, asset.name);
   }
 
+  // Fit camera to scene.
   const int width = window_->framebuffer_width();
   const int height = window_->framebuffer_height();
 

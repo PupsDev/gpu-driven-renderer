@@ -6,6 +6,8 @@
 #include "ui/panels/application_panel.h"
 #include "ui/panels/scene_panel.h"
 #include "ui/panels/statistics_panel.h"
+#include <functional>
+#include <filesystem>
 namespace renderer {
 
 class Window;
@@ -29,11 +31,17 @@ class UserInterface {
   void Draw(ApplicationSettings& settings, Scene& scene,
             const AssetManager& assets, const RenderStatistics& statistics);
 
+
+ void SetExportCallback(
+    std::function<void(const std::filesystem::path&)> callback);
  public:
   std::optional<std::filesystem::path> GetSelectedMeshPath();
 
  private:
-  FileBrowser file_browser_;
+ std::function<void(const std::filesystem::path&)>
+      on_export_clusters_;
+ FileBrowser open_browser_;
+ FileBrowser save_browser_{FileBrowserMode::kSave};
   ScenePanel scene_panel_;
   StatisticsPanel statistics_panel_;
 

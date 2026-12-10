@@ -12,18 +12,36 @@
 #include "assets/readers/obj_reader.h"
 #include "processing/partitioning/mesh_partitioner.h"
 #include "rendering/geometry/geometry_pool.h"
-
+#include "io/cluster_io.h"
 namespace renderer {
 
 class AssetManager {
  public:
   AssetManager() = default;
 
+
+  std::vector<AssetId> Import(
+      const std::filesystem::path& path,
+      const ObjReaderSettings& settings = {});
+
   // Mesh management.
   AssetId LoadMesh(const std::filesystem::path& path);
-
+  void BuildClusters(AssetId id, const PartitionSettings& settings = {});
+  void UploadClusters(AssetId id, ClusteredMesh clustered_mesh);
+  ClusteredMesh PrepareClusters(Mesh& mesh,
+                                const PartitionSettings& clustered_mesh);
+  void BuildClustersParallel(std::span<const AssetId> ids,
+                             const PartitionSettings& settings,
+                             unsigned int worker_count = 0);
   std::vector<AssetId> ImportObj(const std::filesystem::path& path,
                                  const ObjReaderSettings& settings = {});
+
+  std::vector<AssetId> ImportClusters(
+    const std::filesystem::path& path);
+
+  bool ExportClusters(
+      const std::filesystem::path& path,
+      const std::vector<AssetId>& ids) const;
 
   MeshAsset& GetMesh(AssetId id);
   const MeshAsset& GetMesh(AssetId id) const;
@@ -31,7 +49,6 @@ class AssetManager {
   bool HasMesh(AssetId id) const;
 
   // Clustered representations.
-  void BuildClusters(AssetId id, const PartitionSettings& settings = {});
 
   bool HasClusters(AssetId id) const;
 

@@ -7,7 +7,7 @@ struct ApplicationSettings {
   RenderSettings rendering;
 
   PartitionSettings partitioning;
-  bool vsync = false;
+  bool vsync = true;
 };
 
 }  // namespace renderer

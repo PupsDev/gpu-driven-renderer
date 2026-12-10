@@ -83,6 +83,276 @@ const GeometryPool& AssetManager::GetGeometryPool() const {
 
   return *geometry_pool_;
 }
+
+
+bool AssetManager::ExportClusters(
+    const std::filesystem::path& path,
+    const std::vector<AssetId>& ids) const
+{
+    ClusterFile file;
+
+    constexpr uint32_t max_local_vertices = 65536;
+    constexpr uint32_t invalid_material =
+        std::numeric_limits<uint32_t>::max();
+
+    for (AssetId id : ids) {
+
+        if (!HasMesh(id) || !HasClusters(id))
+            return false;
+
+        const MeshAsset& asset = GetMesh(id);
+
+        const auto& geometry = asset.mesh.geometry;
+        const auto& clustered = asset.clustered->mesh;
+
+        // Object descriptor.
+        ObjectDescriptor object{};
+
+        object.name_offset =
+            static_cast<uint32_t>(file.strings.size());
+
+        object.first_cluster =
+            static_cast<uint32_t>(file.clusters.size());
+
+        object.cluster_count =
+            static_cast<uint32_t>(clustered.clusters.size());
+
+        object.material_id = invalid_material;
+
+        // Store object name.
+        file.strings.insert(
+            file.strings.end(),
+            asset.name.begin(),
+            asset.name.end());
+
+        file.strings.push_back('\0');
+
+        // Object bounding box.
+        for (int i = 0; i < 3; ++i) {
+            object.bbox_min[i] = asset.bounds.min()[i];
+            object.bbox_max[i] = asset.bounds.max()[i];
+        }
+
+        // Allocate remapping buffers once per object.
+        std::vector<int32_t> remap(
+            geometry.positions.size(), -1);
+
+        std::vector<uint32_t> touched;
+        touched.reserve(max_local_vertices);
+
+        // Reserve index storage.
+        file.indices.reserve(
+            file.indices.size() + clustered.indices.size());
+
+        // Export individual clusters.
+        for (const auto& cluster : clustered.clusters) {
+
+            ClusterDescriptor descriptor{};
+
+            descriptor.first_vertex =
+                static_cast<uint32_t>(
+                    file.positions.size() / 3);
+
+            descriptor.first_index =
+                static_cast<uint32_t>(
+                    file.indices.size());
+
+            descriptor.index_count = cluster.index_count;
+
+            touched.clear();
+
+            // Build cluster-local geometry.
+            for (uint32_t i = 0;
+                 i < cluster.index_count; ++i)
+            {
+                const uint32_t global_index =
+                    clustered.indices[
+                        cluster.first_index + i];
+
+                int32_t& local_index = remap[global_index];
+
+                // First occurrence of this vertex.
+                if (local_index == -1) {
+
+                    if (touched.size() >= max_local_vertices)
+                        return false;
+
+                    local_index =
+                        static_cast<int32_t>(touched.size());
+
+                    touched.push_back(global_index);
+
+                    const auto& p =
+                        geometry.positions[global_index];
+
+                    file.positions.push_back(p.x);
+                    file.positions.push_back(p.y);
+                    file.positions.push_back(p.z);
+                }
+
+                file.indices.push_back(
+                    static_cast<uint16_t>(local_index));
+            }
+
+            descriptor.vertex_count =
+                static_cast<uint32_t>(touched.size());
+
+            // Reset only the visited vertices.
+            for (uint32_t index : touched)
+                remap[index] = -1;
+
+            // Cluster bounding sphere.
+            const glm::vec3 center =
+                (cluster.bounds.min() +
+                 cluster.bounds.max()) * 0.5f;
+
+            descriptor.center[0] = center.x;
+            descriptor.center[1] = center.y;
+            descriptor.center[2] = center.z;
+
+            descriptor.radius = glm::length(
+                cluster.bounds.max() - center);
+
+            file.clusters.push_back(descriptor);
+        }
+
+        file.objects.push_back(object);
+    }
+
+    return cluster_io::Write(path, file);
+}
+
+std::vector<AssetId> AssetManager::Import(
+    const std::filesystem::path& path,
+    const ObjReaderSettings& settings)
+{
+  auto extension = path.extension().string();
+
+  std::transform(
+      extension.begin(),
+      extension.end(),
+      extension.begin(),
+      [](unsigned char c) {
+          return std::tolower(c);
+      });
+
+  if (extension == ".obj") {
+    return ImportObj(path, settings);
+  }
+
+  if (extension == ".clusters") {
+    return ImportClusters(path);
+  }
+
+  std::cerr << "Unsupported file format: "
+            << extension << '\n';
+
+  return {};
+}
+std::vector<AssetId> AssetManager::ImportClusters(
+    const std::filesystem::path& path)
+{
+    ClusterFile file;
+
+    if (!cluster_io::Read(path, file))
+        return {};
+
+    std::vector<AssetId> ids;
+    ids.reserve(file.objects.size());
+
+    for (const auto& object : file.objects) {
+
+        const std::string name(
+            file.strings.data() + object.name_offset);
+
+        Mesh mesh;
+        ClusteredMesh clustered;
+
+        auto& geometry = mesh.geometry;
+
+        clustered.clusters.reserve(object.cluster_count);
+
+        // Reconstruct individual clusters.
+        for (uint32_t c = 0; c < object.cluster_count; ++c) {
+
+            const auto& descriptor =
+                file.clusters[object.first_cluster + c];
+
+            Cluster cluster{};
+
+            const uint32_t vertex_offset =
+                static_cast<uint32_t>(
+                    geometry.positions.size());
+
+            cluster.first_index =
+                static_cast<uint32_t>(
+                    clustered.indices.size());
+
+            cluster.index_count = descriptor.index_count;
+
+            // Restore vertex positions.
+            for (uint32_t v = 0;
+                 v < descriptor.vertex_count; ++v)
+            {
+                const size_t offset =
+                    (size_t(descriptor.first_vertex) + v) * 3;
+
+                geometry.positions.emplace_back(
+                    file.positions[offset],
+                    file.positions[offset + 1],
+                    file.positions[offset + 2]);
+            }
+
+          // Restore object-local indices and faces.
+          for (uint32_t i = 0; i < descriptor.index_count; ++i) {
+            const uint32_t local_index =
+                file.indices[descriptor.first_index + i];
+
+            const uint32_t index = vertex_offset + local_index;
+
+            clustered.indices.push_back(index);
+            geometry.faces.push_back(static_cast<int>(index));
+          }
+
+
+          // Restore face-to-cluster mapping.
+          clustered.face_to_cluster.insert(
+              clustered.face_to_cluster.end(),
+              descriptor.index_count / 3,
+              c);
+
+            // Compute cluster bounding box.
+            std::vector<glm::vec3> cluster_positions(
+                geometry.positions.begin() + vertex_offset,
+                geometry.positions.end());
+
+            cluster.bounds =
+                BoundingBox::FromPoints(cluster_positions);
+            cluster.sphere = BoundingSphere(
+                glm::vec3(
+                    descriptor.center[0],
+                    descriptor.center[1],
+                    descriptor.center[2]),
+                descriptor.radius);
+            clustered.clusters.push_back(cluster);
+        }
+      geometry.nVertices =
+       static_cast<int>(geometry.positions.size());
+
+      geometry.nFaces =
+          static_cast<int>(geometry.faces.size() / 3);
+      // Register the mesh.
+      const AssetId id = RegisterMesh(
+          std::move(mesh), name, path);
+
+      // Initialize the clustered representation.
+      UploadClusters(id, std::move(clustered));
+
+      ids.push_back(id);
+    }
+
+    return ids;
+}
 std::vector<AssetId> AssetManager::ImportObj(
     const std::filesystem::path& path, const ObjReaderSettings& settings) {
   ScopedTimer total_timer("ImportObj");
@@ -159,46 +429,140 @@ AssetId AssetManager::LoadMesh(const std::filesystem::path& path) {
 
   return id;
 }
-void AssetManager::BuildClusters(AssetId id,
-                                 const PartitionSettings& settings) {
-  ScopedTimer total_timer("BuildClusters");
+ClusteredMesh AssetManager::PrepareClusters(Mesh& mesh,
+                                            const PartitionSettings& settings) {
+  if (mesh.adjacency.dual_graph.size() !=
+      static_cast<std::size_t>(mesh.geometry.nFaces)) {
+    mesh.adjacency.BuildDualGraph(mesh.geometry);
+  }
 
+  PartitionResult partition = MeshPartitioner::Partition(mesh, settings);
+
+  return ClusterBuilder::Build(mesh, partition);
+}
+void AssetManager::BuildClustersParallel(std::span<const AssetId> ids,
+                                         const PartitionSettings& settings,
+                                         unsigned int worker_count) {
+  ScopedTimer total_timer("BuildClustersParallel");
+
+  if (ids.empty()) {
+    return;
+  }
+
+  // ----------------------------------------------------------
+  // Prepare independent processing jobs.
+  // ----------------------------------------------------------
+
+  struct Job {
+    AssetId id;
+    MeshAsset* asset;
+
+    ClusteredMesh result;
+    std::exception_ptr error;
+  };
+
+  std::vector<Job> jobs;
+  jobs.reserve(ids.size());
+
+  std::unordered_set<AssetId> processed_ids;
+  processed_ids.reserve(ids.size());
+
+  for (AssetId id : ids) {
+    // Multiple instances may reference the same asset.
+    if (!processed_ids.insert(id).second) {
+      continue;
+    }
+
+    jobs.push_back({id, &GetMesh(id), {}, {}});
+  }
+
+  // ----------------------------------------------------------
+  // Determine worker count.
+  // ----------------------------------------------------------
+
+  if (worker_count == 0) {
+    worker_count = std::max(1u, std::thread::hardware_concurrency() / 2);
+  }
+
+  worker_count = static_cast<unsigned int>(
+      std::min<std::size_t>(worker_count, jobs.size()));
+
+  std::atomic<std::size_t> next_job{0};
+
+  // ----------------------------------------------------------
+  // Parallel CPU preprocessing.
+  // ----------------------------------------------------------
+
+  {
+    ScopedTimer timer("Parallel CPU preprocessing");
+
+    std::vector<std::jthread> workers;
+    workers.reserve(worker_count);
+
+    for (unsigned int i = 0; i < worker_count; ++i) {
+      workers.emplace_back([&]() {
+        while (true) {
+          const std::size_t index =
+              next_job.fetch_add(1, std::memory_order_relaxed);
+
+          if (index >= jobs.size()) {
+            break;
+          }
+
+          Job& job = jobs[index];
+
+          try {
+            job.result = PrepareClusters(job.asset->mesh, settings);
+
+          } catch (...) {
+            job.error = std::current_exception();
+          }
+        }
+      });
+    }
+
+    // std::jthread destructors join all workers.
+  }
+
+  // ----------------------------------------------------------
+  // Check preprocessing errors.
+  // ----------------------------------------------------------
+
+  for (const Job& job : jobs) {
+    if (job.error) {
+      std::rethrow_exception(job.error);
+    }
+  }
+
+  // ----------------------------------------------------------
+  // Sequential GPU uploads on the rendering thread.
+  // ----------------------------------------------------------
+
+  {
+    ScopedTimer timer("Batch GPU upload");
+
+    for (Job& job : jobs) {
+      UploadClusters(job.id, std::move(job.result));
+    }
+  }
+}
+void AssetManager::UploadClusters(AssetId id, ClusteredMesh clustered_mesh) {
   MeshAsset& asset = GetMesh(id);
 
-  if (asset.mesh.adjacency.dual_graph.size() !=
-      static_cast<std::size_t>(asset.mesh.geometry.nFaces)) {
-    ScopedTimer timer("Build adjacency");
-    asset.mesh.BuildAdjacency();
-  }
-
-  PartitionResult partition;
-
-  {
-    ScopedTimer timer("METIS partitioning");
-
-    partition = MeshPartitioner::Partition(asset.mesh, settings);
-  }
-
-  ClusteredMesh clustered_mesh;
-
-  {
-    ScopedTimer timer("Cluster construction");
-
-    clustered_mesh = ClusterBuilder::Build(asset.mesh, partition);
-  }
-
-  std::unique_ptr<ClusteredRepresentation> representation;
-
-  {
-    ScopedTimer timer("Clustered GPU upload");
-
-    representation = std::make_unique<ClusteredRepresentation>(
-        asset.mesh, std::move(clustered_mesh));
-  }
+  auto representation = std::make_unique<ClusteredRepresentation>(
+      asset.mesh, std::move(clustered_mesh));
 
   ReleasePooledGeometry(id);
 
   asset.clustered = std::move(representation);
+}
+void AssetManager::BuildClusters(AssetId id,
+                                 const PartitionSettings& settings) {
+  MeshAsset& asset = GetMesh(id);
+
+  ClusteredMesh clustered_mesh = PrepareClusters(asset.mesh, settings);
+
+  UploadClusters(id, std::move(clustered_mesh));
 }
 
 bool AssetManager::HasClusters(AssetId id) const {

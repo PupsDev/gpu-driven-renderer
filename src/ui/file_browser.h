@@ -9,9 +9,15 @@
 
 namespace renderer {
 
+enum class FileBrowserMode {
+  kOpen,
+  kSave
+};
+
 class FileBrowser {
 public:
-  FileBrowser();
+  explicit FileBrowser(
+      FileBrowserMode mode = FileBrowserMode::kOpen);
 
   void Open();
   void Draw();
@@ -19,6 +25,7 @@ public:
   std::optional<std::filesystem::path> GetSelectedPath();
 
 private:
+  FileBrowserMode mode_;
   ImGui::FileBrowser browser_;
 };
 

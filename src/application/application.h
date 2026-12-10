@@ -30,7 +30,8 @@ class Application {
   void Run();
 
  private:
-  void LoadMesh(const std::filesystem::path& path);
+ void LoadMesh(const std::filesystem::path& path);
+ void ExportClusters(const std::filesystem::path& path);
   void Initialize();
   void Shutdown();
   void PrepareRenderingResources();
@@ -48,7 +49,7 @@ class Application {
   Scene scene_;
   Camera camera_;
   CameraController camera_controller_;
-  bool applied_vsync_ = false;
+  bool applied_vsync_ = true;
 };
 
 }  // namespace renderer

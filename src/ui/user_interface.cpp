@@ -55,8 +55,12 @@ bool UserInterface::WantsMouseCapture() const {
 void UserInterface::DrawMainMenu() {
   if (ImGui::BeginMainMenuBar()) {
     if (ImGui::BeginMenu("File")) {
-      if (ImGui::MenuItem("Open mesh...")) {
-        file_browser_.Open();
+      if (ImGui::MenuItem("Open...")) {
+        open_browser_.Open();
+      }
+
+      if (ImGui::MenuItem("Export clusters...")) {
+        save_browser_.Open();
       }
 
       ImGui::EndMenu();
@@ -66,7 +70,11 @@ void UserInterface::DrawMainMenu() {
   }
 }
 std::optional<std::filesystem::path> UserInterface::GetSelectedMeshPath() {
-  return file_browser_.GetSelectedPath();
+  return open_browser_.GetSelectedPath();
+}
+void UserInterface::SetExportCallback(
+    std::function<void(const std::filesystem::path&)> callback) {
+  on_export_clusters_ = std::move(callback);
 }
 float UserInterface::scroll_offset() const { return ImGui::GetIO().MouseWheel; }
 void UserInterface::Draw(ApplicationSettings& settings, Scene& scene,
@@ -81,7 +89,14 @@ void UserInterface::Draw(ApplicationSettings& settings, Scene& scene,
 
   statistics_panel_.Draw(statistics);
 
-  file_browser_.Draw();
+  open_browser_.Draw();
+  save_browser_.Draw();
+
+  if (auto path = save_browser_.GetSelectedPath()) {
+    if (on_export_clusters_) {
+      on_export_clusters_(*path);
+    }
+  }
 }
 
 }  // namespace renderer
