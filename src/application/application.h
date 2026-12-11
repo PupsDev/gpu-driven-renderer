@@ -1,6 +1,8 @@
 #ifndef RENDERER_APPLICATION_APPLICATION_H_
 #define RENDERER_APPLICATION_APPLICATION_H_
 
+#include <core/mesh_copy_settings.h>
+
 #include <filesystem>
 #include <memory>
 
@@ -37,6 +39,11 @@ class Application {
   void PrepareRenderingResources();
   void Update(float delta_time);
   void Render(float delta_time);
+ void GenerateMeshCopies(
+     const MeshCopySettings& settings);
+private:
+ void TestGeometryResidency(AssetId id);
+ void TestResidencyManager(AssetId id);
 
   WindowConfig window_config_;
 

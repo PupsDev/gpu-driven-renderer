@@ -1,6 +1,8 @@
 #ifndef RENDERER_UI_PANELS_STATISTICS_PANEL_H_
 #define RENDERER_UI_PANELS_STATISTICS_PANEL_H_
 
+#include <ui/panel_layout.h>
+
 #include <array>
 
 namespace renderer {
@@ -9,7 +11,9 @@ struct RenderStatistics;
 
 class StatisticsPanel {
 public:
-  void Draw(const RenderStatistics& statistics);
+  void Draw(
+      const RenderStatistics& statistics,
+      const PanelRect& rect);
 
 private:
   static constexpr int kHistorySize = 240;

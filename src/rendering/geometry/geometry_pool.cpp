@@ -114,6 +114,175 @@ GeometryPool::~GeometryPool() {
     }
   }
 }
+GeometryHandle GeometryPool::Upload(
+    const Mesh& mesh) {
+  const auto& geometry = mesh.geometry;
+
+  std::vector<std::uint32_t> indices;
+
+  indices.reserve(geometry.faces.size());
+
+  for (int index : geometry.faces) {
+    if (index < 0 ||
+        static_cast<std::size_t>(index) >=
+            geometry.positions.size()) {
+      throw std::invalid_argument(
+          "Invalid mesh vertex index");
+            }
+
+    indices.push_back(
+        static_cast<std::uint32_t>(index));
+  }
+
+  return Upload(GeometryPayloadView{
+      geometry.positions,
+      indices
+  });
+}
+GeometryHandle GeometryPool::Upload(
+    GeometryPayloadView payload) {
+  const auto handle = TryUpload(payload);
+
+  if (!handle.has_value()) {
+    throw std::runtime_error(
+        "Geometry pool capacity exceeded");
+  }
+
+  return *handle;
+}
+std::optional<GeometryHandle> GeometryPool::TryUpload(
+    GeometryPayloadView payload) {
+  // Validate geometry.
+  if (payload.empty()) {
+    throw std::invalid_argument(
+        "Cannot upload empty geometry");
+  }
+
+  if (payload.indices.size() % 3 != 0) {
+    throw std::invalid_argument(
+        "Geometry must contain triangles");
+  }
+
+  if (payload.positions.size() >
+          std::numeric_limits<std::uint32_t>::max() ||
+      payload.indices.size() >
+          std::numeric_limits<std::uint32_t>::max()) {
+    throw std::overflow_error(
+        "Geometry exceeds supported size");
+  }
+
+  for (std::uint32_t index : payload.indices) {
+    if (index >= payload.positions.size()) {
+      throw std::invalid_argument(
+          "Invalid local vertex index");
+    }
+  }
+
+  GeometryAllocation allocation;
+
+  allocation.vertex_count =
+      static_cast<std::uint32_t>(
+          payload.positions.size());
+
+  allocation.index_count =
+      static_cast<std::uint32_t>(
+          payload.indices.size());
+
+  // Allocate vertex storage.
+  const auto vertices = vertex_allocator_.Allocate(
+      payload.vertex_bytes(),
+      sizeof(glm::vec3));
+
+  if (!vertices.has_value()) {
+    return std::nullopt;
+  }
+
+  allocation.vertices = *vertices;
+
+  try {
+    // Allocate index storage.
+    const auto indices = index_allocator_.Allocate(
+        payload.index_bytes(),
+        sizeof(std::uint32_t));
+
+    if (!indices.has_value()) {
+      vertex_allocator_.Free(allocation.vertices);
+      return std::nullopt;
+    }
+
+    allocation.indices = *indices;
+
+    // Validate indirect draw offsets.
+    const std::size_t base_vertex =
+        allocation.vertices.offset /
+        sizeof(glm::vec3);
+
+    const std::size_t first_index =
+        allocation.indices.offset /
+        sizeof(std::uint32_t);
+
+    if (base_vertex >
+        std::numeric_limits<std::int32_t>::max()) {
+      throw std::overflow_error(
+          "Base vertex exceeds supported range");
+    }
+
+    if (first_index >
+        std::numeric_limits<std::uint32_t>::max()) {
+      throw std::overflow_error(
+          "First index exceeds supported range");
+    }
+
+    if (next_handle_ ==
+        std::numeric_limits<GeometryHandle>::max()) {
+      throw std::overflow_error(
+          "Geometry handle capacity exceeded");
+    }
+
+    // Upload vertex data.
+    glNamedBufferSubData(
+        vertex_buffer_.id(),
+        static_cast<GLintptr>(
+            allocation.vertices.offset),
+        static_cast<GLsizeiptr>(
+            allocation.vertices.size),
+        payload.positions.data());
+
+    // Upload index data.
+    glNamedBufferSubData(
+        index_buffer_.id(),
+        static_cast<GLintptr>(
+            allocation.indices.offset),
+        static_cast<GLsizeiptr>(
+            allocation.indices.size),
+        payload.indices.data());
+
+    // Register the allocation.
+    const GeometryHandle handle = next_handle_;
+
+    const auto [it, inserted] =
+        allocations_.emplace(handle, allocation);
+
+    if (!inserted) {
+      throw std::runtime_error(
+          "Geometry handle already exists");
+    }
+
+    ++next_handle_;
+
+    return handle;
+
+  } catch (...) {
+    if (allocation.indices.IsValid()) {
+      index_allocator_.Free(allocation.indices);
+    }
+
+    vertex_allocator_.Free(allocation.vertices);
+
+    throw;
+  }
+}
+/*
 GeometryHandle GeometryPool::Upload(const Mesh& mesh) {
   const auto& positions = mesh.geometry.positions;
   const auto& faces = mesh.geometry.faces;
@@ -228,6 +397,7 @@ GeometryHandle GeometryPool::Upload(const Mesh& mesh) {
     throw;
   }
 }
+*/
 void GeometryPool::UploadClusters(
     GeometryHandle handle,
     const ClusteredMesh& clustered_mesh) {

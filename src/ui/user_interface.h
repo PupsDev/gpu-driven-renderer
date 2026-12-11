@@ -1,13 +1,15 @@
 #ifndef RENDERER_UI_USER_INTERFACE_H_
 #define RENDERER_UI_USER_INTERFACE_H_
+#include <core/mesh_copy_settings.h>
+
 #include <cfloat>
+#include <filesystem>
+#include <functional>
 
 #include "ui/file_browser.h"
 #include "ui/panels/application_panel.h"
 #include "ui/panels/scene_panel.h"
 #include "ui/panels/statistics_panel.h"
-#include <functional>
-#include <filesystem>
 namespace renderer {
 
 class Window;
@@ -36,6 +38,8 @@ class UserInterface {
     std::function<void(const std::filesystem::path&)> callback);
  public:
   std::optional<std::filesystem::path> GetSelectedMeshPath();
+ ScenePanel& getScenePanel() { return scene_panel_; }
+
 
  private:
  std::function<void(const std::filesystem::path&)>
@@ -44,6 +48,7 @@ class UserInterface {
  FileBrowser save_browser_{FileBrowserMode::kSave};
   ScenePanel scene_panel_;
   StatisticsPanel statistics_panel_;
+
 
   bool show_demo_window_ = true;
 };

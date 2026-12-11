@@ -2,11 +2,11 @@
 
 #include <stdexcept>
 #include <utility>
-
+#include "geometry/payload/geometry_payload_builder.h"
 #include "assets/mesh_loader.h"
 #include "core/profilling/scoped_timer.h"
 #include "processing/clustering/cluster_builder.h"
-
+#include "geometry/payload/geometry_payload_builder.h"
 namespace renderer {
 
 void AssetManager::InitializeGeometryPool() {
@@ -20,6 +20,116 @@ void AssetManager::InitializeGeometryPool() {
       std::make_unique<GeometryPool>(256 * kMiB,   // Vertex buffer.
                                      1024 * kMiB,  // Index buffer.
                                      32 * kMiB);   // Cluster metadata buffer.
+}
+void AssetManager::BuildGeometryPayloads(AssetId id) {
+  MeshAsset& asset = GetMesh(id);
+
+  if (!asset.clustered) {
+    throw std::runtime_error(
+        "Clustered representation has not been built");
+  }
+
+  if (!asset.cluster_payload_ids.empty()) {
+    return;
+  }
+
+  ScopedTimer timer("Build geometry payloads");
+
+  auto payloads =
+      GeometryPayloadBuilder::FromClusters(
+          asset.mesh,
+          asset.clustered->mesh);
+
+  asset.cluster_payload_ids =
+      geometry_store_.RegisterBatch(
+          std::move(payloads));
+}
+void AssetManager::RemoveGeometryPayloads(AssetId id) {
+  MeshAsset& asset = GetMesh(id);
+
+  for (GeometryId geometry_id :
+       asset.cluster_payload_ids) {
+    geometry_store_.Remove(geometry_id);
+       }
+
+  asset.cluster_payload_ids.clear();
+}
+void AssetManager::TestGeometryPayloads(
+    AssetId id) const {
+  const MeshAsset& asset = GetMesh(id);
+
+  if (!asset.clustered) {
+    throw std::runtime_error(
+        "Clustered representation has not been built");
+  }
+
+  std::vector<GeometryPayload> payloads;
+
+  {
+    ScopedTimer timer("Build geometry payloads");
+
+    payloads = GeometryPayloadBuilder::FromClusters(
+        asset.mesh,
+        asset.clustered->mesh);
+  }
+
+  std::size_t total_vertices = 0;
+  std::size_t total_triangles = 0;
+  std::size_t total_bytes = 0;
+  std::size_t allocated_bytes = 0;
+
+  for (const GeometryPayload& payload : payloads) {
+    total_vertices += payload.vertex_count();
+    total_triangles += payload.triangle_count();
+    total_bytes += payload.size_bytes();
+
+    allocated_bytes +=
+        payload.positions.capacity() * sizeof(glm::vec3) +
+        payload.indices.capacity() * sizeof(std::uint32_t);
+  }
+
+  const std::size_t original_vertices =
+      asset.mesh.geometry.positions.size();
+
+  const std::size_t original_bytes =
+      original_vertices * sizeof(glm::vec3) +
+      asset.mesh.geometry.faces.size() *
+          sizeof(std::uint32_t);
+
+  const double duplication_ratio =
+      original_vertices > 0
+          ? static_cast<double>(total_vertices) /
+                original_vertices
+          : 0.0;
+
+  const double memory_overhead =
+      original_bytes > 0
+          ? 100.0 *
+                (static_cast<double>(total_bytes) /
+                     original_bytes -
+                 1.0)
+          : 0.0;
+
+  constexpr double kMiB = 1024.0 * 1024.0;
+
+  std::cout
+      << "\n--- Geometry payload statistics ---\n"
+      << "Asset: " << asset.name << '\n'
+      << "Payloads: " << payloads.size() << '\n'
+      << "Original vertices: " << original_vertices << '\n'
+      << "Payload vertices: " << total_vertices << '\n'
+      << "Vertex duplication ratio: "
+      << duplication_ratio << '\n'
+      << "Triangles: " << total_triangles << '\n'
+      << "Original geometry: "
+      << original_bytes / kMiB << " MiB\n"
+      << "Payload geometry: "
+      << total_bytes / kMiB << " MiB\n"
+      << "Allocated payload memory: "
+      << allocated_bytes / kMiB << " MiB\n"
+      << "Memory overhead: "
+      << memory_overhead << "%\n"
+      << "-----------------------------------\n";
 }
 void AssetManager::BuildPooledGeometry(AssetId id) {
   MeshAsset& asset = GetMesh(id);
@@ -552,6 +662,7 @@ void AssetManager::UploadClusters(AssetId id, ClusteredMesh clustered_mesh) {
   auto representation = std::make_unique<ClusteredRepresentation>(
       asset.mesh, std::move(clustered_mesh));
 
+  RemoveGeometryPayloads(id);
   ReleasePooledGeometry(id);
 
   asset.clustered = std::move(representation);
@@ -571,7 +682,11 @@ bool AssetManager::HasClusters(AssetId id) const {
   return it != meshes_.end() && it->second->clustered != nullptr;
 }
 
-void AssetManager::RemoveClusters(AssetId id) { GetMesh(id).clustered.reset(); }
+void AssetManager::RemoveClusters(AssetId id) {
+  ReleasePooledGeometry(id);
+  RemoveGeometryPayloads(id);
+  GetMesh(id).clustered.reset();
+}
 
 MeshAsset& AssetManager::GetMesh(AssetId id) { return *meshes_.at(id); }
 
@@ -580,10 +695,37 @@ const MeshAsset& AssetManager::GetMesh(AssetId id) const {
 }
 
 bool AssetManager::HasMesh(AssetId id) const { return meshes_.contains(id); }
+AssetId AssetManager::DuplicateMesh(
+    AssetId source_id,
+    const std::string& name) {
+  const MeshAsset& source = GetMesh(source_id);
 
+  // Deep copy CPU geometry.
+  Mesh mesh = source.mesh;
+
+  // Register independent asset and GPU geometry.
+  const AssetId id = RegisterMesh(
+      std::move(mesh),
+      name,
+      source.path);
+
+  // Copy the existing clustered representation.
+  if (source.clustered) {
+    ClusteredMesh clustered = source.clustered->mesh;
+
+    UploadClusters(id, std::move(clustered));
+  }
+
+  return id;
+}
 void AssetManager::Clear() {
   path_to_id_.clear();
+
   meshes_.clear();
+
+  geometry_store_.Clear();
+
+  geometry_pool_.reset();
 }
 
 }  // namespace renderer

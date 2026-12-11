@@ -6,10 +6,11 @@
 #include <numeric>
 
 #include "rendering/render_statistics.h"
-
+#include "ui/widgets/fixed_panel.h"
 namespace renderer {
 
-void StatisticsPanel::Draw(const RenderStatistics& statistics) {
+void StatisticsPanel::Draw(const RenderStatistics& statistics, const PanelRect& rect) {
+
   // Update frame-time history.
   if (statistics.frame_time_ms > 0.0) {
     frame_times_[history_offset_] =
@@ -30,7 +31,7 @@ void StatisticsPanel::Draw(const RenderStatistics& statistics) {
   const float average_fps =
       average_frame_time > 0.0f ? 1000.0f / average_frame_time : 0.0f;
 
-  if (ImGui::Begin("Statistics")) {
+    if (BeginFixedPanel("Statistics", rect)) {
     ImGui::Text("FPS: %.1f", average_fps);
 
     ImGui::Text("Frame time: %.3f ms", statistics.frame_time_ms);

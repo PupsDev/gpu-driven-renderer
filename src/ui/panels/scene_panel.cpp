@@ -1,20 +1,69 @@
 #include "ui/panels/scene_panel.h"
 
 #include <imgui.h>
-#include <glm/gtc/type_ptr.hpp>
 
+#include <glm/gtc/type_ptr.hpp>
+#include <iostream>
 #include <string>
 
 #include "assets/asset_manager.h"
 #include "scene/scene.h"
-
+#include "ui/widgets/fixed_panel.h"
 namespace renderer {
 
+void ScenePanel::DrawMeshCopyPanel() {
+  if (!show_mesh_copy_panel_) {
+    return;
+  }
+
+  if (ImGui::Begin(
+          "Generate Mesh Copies",
+          &show_mesh_copy_panel_)) {
+
+    ImGui::SliderInt(
+        "Copies",
+        &mesh_copy_settings_.count,
+        1, 1000);
+
+    ImGui::DragFloat(
+        "Spatial extent",
+        &mesh_copy_settings_.extent,
+        1.0f, 0.0f, 10000.0f);
+
+    ImGui::Checkbox(
+        "Random rotations",
+        &mesh_copy_settings_.random_rotation);
+
+    ImGui::InputScalar(
+        "Seed",
+        ImGuiDataType_U32,
+        &mesh_copy_settings_.seed);
+
+    ImGui::Separator();
+
+    if (ImGui::Button("Generate copies")) {
+      if (on_generate_copies_) {
+        std::cout << "Calling GenerateMeshCopies\n";
+        on_generate_copies_(mesh_copy_settings_);
+      } else {
+        std::cout << "ERROR: Callback is empty\n";
+      }
+    }
+          }
+
+  ImGui::End();
+}
 void ScenePanel::Draw(
     Scene& scene,
-    const AssetManager& assets) {
-  if (ImGui::Begin("Scene")) {
+    const AssetManager& assets,
+    const PanelRect& rect) {
+  if (BeginFixedPanel("Scene", rect)) {
+
     ImGui::Text("Objects: %zu", scene.instances().size());
+
+    if (ImGui::Button("Generate mesh copies...")) {
+      show_mesh_copy_panel_ = true;
+    }
 
     ImGui::Separator();
 
@@ -26,6 +75,9 @@ void ScenePanel::Draw(
   }
 
   ImGui::End();
+
+  // Independent window.
+  DrawMeshCopyPanel();
 }
 
 void ScenePanel::DrawInstanceList(Scene& scene) {

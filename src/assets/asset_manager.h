@@ -13,12 +13,15 @@
 #include "processing/partitioning/mesh_partitioner.h"
 #include "rendering/geometry/geometry_pool.h"
 #include "io/cluster_io.h"
+#include "geometry/payload/geometry_store.h"
 namespace renderer {
 
 class AssetManager {
  public:
   AssetManager() = default;
-
+  AssetId DuplicateMesh(
+     AssetId source_id,
+     const std::string& name);
 
   std::vector<AssetId> Import(
       const std::filesystem::path& path,
@@ -36,6 +39,17 @@ class AssetManager {
   std::vector<AssetId> ImportObj(const std::filesystem::path& path,
                                  const ObjReaderSettings& settings = {});
 
+  void BuildGeometryPayloads(AssetId id);
+
+  void RemoveGeometryPayloads(AssetId id);
+
+  GeometryStore& GetGeometryStore() {
+    return geometry_store_;
+  }
+
+  const GeometryStore& GetGeometryStore() const {
+    return geometry_store_;
+  }
   std::vector<AssetId> ImportClusters(
     const std::filesystem::path& path);
 
@@ -69,6 +83,7 @@ class AssetManager {
 
   const GeometryPool& GetGeometryPool() const;
 
+  void TestGeometryPayloads(AssetId id) const;
   // Resource management.
   void CollectGarbage();
 
@@ -87,6 +102,8 @@ class AssetManager {
   std::unordered_map<AssetId, std::unique_ptr<MeshAsset>> meshes_;
 
   std::unordered_map<std::filesystem::path, AssetId> path_to_id_;
+
+  GeometryStore geometry_store_;
 };
 
 }  // namespace renderer

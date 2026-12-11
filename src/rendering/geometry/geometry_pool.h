@@ -10,7 +10,8 @@
 #include "graphics/vertex_array.h"
 #include "rendering/geometry/geometry_allocation.h"
 #include "rendering/geometry/geometry_handle.h"
-
+#include "geometry/payload/geometry_payload.h"
+#include <optional>
 namespace renderer {
 
 class Mesh;
@@ -30,6 +31,25 @@ class GeometryPool {
 
   // Upload conventional geometry.
   [[nodiscard]] GeometryHandle Upload(const Mesh& mesh);
+
+  // Throws if the geometry cannot be allocated.
+  GeometryHandle Upload(GeometryPayloadView payload);
+
+  // Returns std::nullopt if there is insufficient space.
+  [[nodiscard]]
+  std::optional<GeometryHandle> TryUpload(
+      GeometryPayloadView payload);
+
+  [[nodiscard]]
+  std::optional<GeometryHandle> TryUpload(
+      const GeometryPayload& payload) {
+    return TryUpload(payload.View());
+  }
+
+  GeometryHandle Upload(
+      const GeometryPayload& payload) {
+    return Upload(payload.View());
+  }
 
   // Add clustered geometry to an existing allocation.
   void UploadClusters(

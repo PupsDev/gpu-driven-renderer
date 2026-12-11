@@ -8,18 +8,99 @@
 #include "rendering/render_engine.h"
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
-#include <unordered_set>
-#include <functional>
+#include <core/profilling/scoped_timer.h>
+
 #include <filesystem>
-#include <utility>
+#include <functional>
 #include <iostream>
 #include <stdexcept>
+#include <unordered_set>
+#include <utility>
 
+#include "geometry/payload/geometry_payload_builder.h"
+#include "geometry/payload/geometry_store.h"
+#include "rendering/geometry/geometry_allocation.h"
+#include "rendering/geometry/geometry_pool.h"
+#include "rendering/residency/residency_manager.h"
 #include "ui/user_interface.h"
+#include <random>
+#include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/constants.hpp>
+#include "core/mesh_copy_settings.h"
 
 namespace renderer {
 
+void Application::TestGeometryResidency(AssetId id) {
+  const MeshAsset& asset = asset_manager_.GetMesh(id);
 
+  if (!asset.clustered ||
+      asset.clustered->mesh.clusters.empty()) {
+    return;
+      }
+
+  // Create a small, independent test pool.
+  constexpr std::size_t kMiB = 1024 * 1024;
+
+  GeometryPool pool(
+      4 * kMiB,  // Vertex capacity.
+      4 * kMiB,  // Index capacity.
+      1 * kMiB   // Cluster metadata capacity.
+  );
+
+  // Extract a single self-contained cluster.
+  const GeometryPayload payload =
+      GeometryPayloadBuilder::FromCluster(
+          asset.mesh,
+          asset.clustered->mesh,
+          0);
+
+  const std::size_t initial_memory =
+      pool.GetUsedMemory();
+
+  // Upload the cluster independently.
+  const GeometryHandle handle =
+      pool.Upload(payload);
+
+  const GeometryAllocation allocation =
+      pool.GetAllocation(handle);
+
+  std::cout
+      << "\n--- Independent residency test ---\n"
+      << "Handle: " << handle << '\n'
+      << "Vertices: " << allocation.vertex_count << '\n'
+      << "Indices: " << allocation.index_count << '\n'
+      << "Vertex offset: "
+      << allocation.vertices.offset << '\n'
+      << "Index offset: "
+      << allocation.indices.offset << '\n'
+      << "Payload bytes: "
+      << payload.size_bytes() << '\n'
+      << "Allocated bytes: "
+      << allocation.GetMemorySize() << '\n'
+      << "Pool memory before upload: "
+      << initial_memory << '\n'
+      << "Pool memory after upload: "
+      << pool.GetUsedMemory() << '\n';
+
+  // Release the physical allocation.
+  pool.Release(handle);
+
+  std::cout
+      << "Handle valid after release: "
+      << pool.Contains(handle) << '\n';
+
+  // Testing only: ensure deferred releases can complete.
+  glFinish();
+
+  pool.CollectGarbage();
+
+  std::cout
+      << "Pool memory after garbage collection: "
+      << pool.GetUsedMemory() << '\n'
+      << "Pending releases: "
+      << pool.pending_release_count() << '\n'
+      << "----------------------------------\n";
+}
 void Application::ExportClusters(
     const std::filesystem::path& path) {
   std::vector<AssetId> ids;
@@ -97,6 +178,11 @@ void Application::Initialize() {
     [this](const std::filesystem::path& path) {
       ExportClusters(path);
     });
+
+    user_interface_->getScenePanel().SetGenerateCopiesCallback(
+    [this](const MeshCopySettings& settings) {
+      GenerateMeshCopies(settings);
+    });
     render_engine_ = std::make_unique<RenderEngine>();
 
   } catch (...) {
@@ -133,9 +219,19 @@ void Application::LoadMesh(const std::filesystem::path& path) {
     asset_manager_.BuildClustersParallel(
         pending_ids, settings_.partitioning);
   }
+  // Build CPU geometry payloads.
+  for (AssetId id : ids) {
+    asset_manager_.BuildGeometryPayloads(id);
+  }
+
+  // Test residency on the first asset only.
+  if (!ids.empty()) {
+    TestResidencyManager(ids.front());
+  }
 
   // Add instances to the scene.
   for (AssetId id : ids) {
+
     const MeshAsset& asset = asset_manager_.GetMesh(id);
 
     scene_.AddMesh(id, asset.name);
@@ -149,6 +245,138 @@ void Application::LoadMesh(const std::filesystem::path& path) {
     camera_.Fit(scene_.GetBounds(asset_manager_),
                 static_cast<float>(width) / height);
   }
+}
+#include <random>
+#include <iostream>
+
+void Application::GenerateMeshCopies(
+    const MeshCopySettings& settings) {
+  if (scene_.instances().empty() || settings.count <= 0) {
+    return;
+  }
+
+  const AssetId source_id =
+      scene_.instances().front().asset_id;
+
+  const MeshAsset& source =
+      asset_manager_.GetMesh(source_id);
+
+  const std::string source_name = source.name;
+
+  std::mt19937 generator(settings.seed);
+
+  std::uniform_real_distribution<float> position_dist(
+      -settings.extent, settings.extent);
+
+  std::uniform_real_distribution<float> rotation_dist(
+      0.0f, 360.0f);
+
+  for (int i = 0; i < settings.count; ++i) {
+    const std::string name =
+        source_name + "_copy_" + std::to_string(i);
+
+    // Create an independent mesh asset.
+    const AssetId id =
+        asset_manager_.DuplicateMesh(source_id, name);
+
+    // Generate random transformation.
+    Transform transform;
+
+    transform.position = glm::vec3(
+        position_dist(generator),
+        position_dist(generator),
+        position_dist(generator));
+
+    if (settings.random_rotation) {
+      transform.rotation = glm::vec3(
+          rotation_dist(generator),
+          rotation_dist(generator),
+          rotation_dist(generator));
+    }
+
+    // Add the independent asset to the scene.
+    scene_.AddMesh(id, name, transform);
+  }
+
+  // Fit camera to the expanded scene.
+  const int width = window_->framebuffer_width();
+  const int height = window_->framebuffer_height();
+
+  if (width > 0 && height > 0) {
+    camera_.Fit(
+        scene_.GetBounds(asset_manager_),
+        static_cast<float>(width) / height);
+  }
+
+  std::cout << "Generated " << settings.count
+            << " independent mesh copies\n";
+}
+void Application::TestResidencyManager(AssetId id) {
+  const MeshAsset& asset =
+      asset_manager_.GetMesh(id);
+
+  const GeometryStore& store =
+      asset_manager_.GetGeometryStore();
+
+  if (asset.cluster_payload_ids.empty()) {
+    return;
+  }
+
+  constexpr std::size_t kKiB = 1024;
+
+  GeometryPool pool(
+      128 * kKiB,  // Vertex capacity.
+      256 * kKiB,  // Index capacity.
+      64 * kKiB);  // Cluster metadata capacity.
+
+  ResidencyManager residency(store, pool);
+
+  residency.BeginFrame(1);
+
+  std::size_t failed_uploads = 0;
+
+  {
+    ScopedTimer timer("Residency uploads");
+
+    for (GeometryId geometry_id :
+         asset.cluster_payload_ids) {
+      if (!residency.EnsureResident(geometry_id)) {
+        ++failed_uploads;
+      }
+         }
+  }
+
+  std::cout
+      << "\n--- Residency manager test ---\n"
+      << "Asset: " << asset.name << '\n'
+      << "CPU payloads: "
+      << asset.cluster_payload_ids.size() << '\n'
+      << "Resident payloads: "
+      << residency.resident_count() << '\n'
+      << "Resident bytes: "
+      << residency.resident_bytes() << '\n'
+      << "Failed allocations: "
+      << failed_uploads << '\n'
+      << "Pool usage: "
+      << pool.GetUsedMemory() << '\n'
+      << "Pool capacity: "
+      << pool.GetCapacity() << '\n';
+
+  residency.Clear();
+
+  // Diagnostic test only.
+  glFinish();
+
+  pool.CollectGarbage();
+
+  std::cout
+      << "Resident payloads after clear: "
+      << residency.resident_count() << '\n'
+      << "Pool usage after collection: "
+      << pool.GetUsedMemory() << '\n'
+      << "CPU payloads remaining: "
+      << store.size() << '\n'
+      << "------------------------------\n";
 }
 void Application::Shutdown() {
   user_interface_.reset();

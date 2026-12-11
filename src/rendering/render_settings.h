@@ -11,7 +11,8 @@ enum class ClusterSubmissionMode {
   kIndirectCpu,
   kIndirectGpu,
   kIndirectGpuPooled,
-  kIndirectGpuScene
+  kIndirectGpuScene,
+  kIndirectGpuResident
 };
 
 struct ClusterRenderSettings {

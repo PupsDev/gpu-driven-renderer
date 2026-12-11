@@ -9,7 +9,7 @@
 #include "application/application_settings.h"
 #include "platform/window.h"
 #include "ui/panels/renderer_panel.h"
-
+#include "ui/panel_layout.h"
 namespace renderer {
 
 UserInterface::UserInterface(const Window& window) {
@@ -77,21 +77,40 @@ void UserInterface::SetExportCallback(
   on_export_clusters_ = std::move(callback);
 }
 float UserInterface::scroll_offset() const { return ImGui::GetIO().MouseWheel; }
-void UserInterface::Draw(ApplicationSettings& settings, Scene& scene,
-                         const AssetManager& assets,
-                         const RenderStatistics& statistics) {
+
+void UserInterface::Draw(
+    ApplicationSettings& settings,
+    Scene& scene,
+    const AssetManager& assets,
+    const RenderStatistics& statistics) {
   DrawMainMenu();
-  DrawApplicationPanel(settings);
 
-  DrawRendererPanel(settings.rendering);
+  const PanelLayout layout = PanelLayout::Compute();
 
-  scene_panel_.Draw(scene, assets);
+  // Left sidebar.
+  DrawApplicationPanel(
+      settings,
+      layout.application);
 
-  statistics_panel_.Draw(statistics);
+  scene_panel_.Draw(
+      scene,
+      assets,
+      layout.scene);
 
+  // Right sidebar.
+  DrawRendererPanel(
+      settings.rendering,
+      layout.renderer);
+
+  statistics_panel_.Draw(
+      statistics,
+      layout.statistics);
+
+  // File dialogs.
   open_browser_.Draw();
   save_browser_.Draw();
 
+  // Export requests.
   if (auto path = save_browser_.GetSelectedPath()) {
     if (on_export_clusters_) {
       on_export_clusters_(*path);

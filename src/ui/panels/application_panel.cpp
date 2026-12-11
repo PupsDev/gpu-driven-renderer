@@ -1,13 +1,16 @@
 #include "ui/panels/application_panel.h"
 
 #include <imgui.h>
+#include <ui/widgets/fixed_panel.h>
 
 #include "application/application_settings.h"
 
 namespace renderer {
 
-void DrawApplicationPanel(ApplicationSettings& settings) {
-  if (ImGui::Begin("Application")) {
+void DrawApplicationPanel(
+    ApplicationSettings& settings,
+    const PanelRect& rect) {
+  if (BeginFixedPanel("Application", rect)) {
     if (ImGui::CollapsingHeader(
             "Performance",
             ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -20,6 +23,7 @@ void DrawApplicationPanel(ApplicationSettings& settings) {
       }
 
       ImGui::TextDisabled(
+          "%s",
           settings.vsync
               ? "VSync enabled"
               : "VSync disabled");
