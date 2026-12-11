@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "geometry/mesh.h"
+#include "pg_bvh.h"
 
 namespace renderer {
 
@@ -54,7 +55,28 @@ CsrGraph BuildCsr(const std::vector<std::vector<int>>& dual_graph) {
 }
 
 }  // namespace
+void MeshPartitioner::connectGraph(const Mesh& mesh, std::vector<std::vector<int>>& dualgraph)
+{
+    ProximityGraph pg;
 
+    std::vector<glm::vec3> centroids;
+
+    const auto& V = mesh.geometry.positions;
+    const auto& F = mesh.geometry.faces;
+
+    centroids.reserve(F.size() / 3);
+
+    for (size_t i = 0; i + 2 < F.size(); i += 3)
+    {
+        const glm::vec3& a = V[F[i]];
+        const glm::vec3& b = V[F[i + 1]];
+        const glm::vec3& c = V[F[i + 2]];
+
+        centroids.push_back((a + b + c) / 3.0f);
+    }
+    auto result = pg.build(centroids, mesh.adjacency.dual_graph);
+    dualgraph = result.adjacency;
+}
 PartitionResult MeshPartitioner::Partition(const Mesh& mesh,
                                            const PartitionSettings& settings) {
   if (settings.target_cluster_size <= 0) {
@@ -122,7 +144,12 @@ PartitionResult MeshPartitioner::PartitionKWay(
     return result;
   }
 
-  const auto& dual_graph = mesh.adjacency.dual_graph;
+  auto dual_graph = mesh.adjacency.dual_graph;
+  if(settings.connect_graph)
+  {
+      connectGraph(mesh, dual_graph);
+  }
+
 
   if (dual_graph.size() != static_cast<std::size_t>(face_count)) {
     throw std::runtime_error("Mesh dual graph has not been built");
@@ -153,7 +180,15 @@ PartitionResult MeshPartitioner::PartitionKWay(
   options[METIS_OPTION_NITER] = settings.refinement_iterations;
   options[METIS_OPTION_NCUTS] = settings.number_of_cuts;
 
-  options[METIS_OPTION_CONTIG] = 0;
+    if(settings.connect_graph)
+    {
+        options[METIS_OPTION_CONTIG] = 1;
+    }
+    else
+    {
+        options[METIS_OPTION_CONTIG] = 0;
+    }
+
 
   if (!std::isfinite(settings.imbalance_tolerance) ||
       settings.imbalance_tolerance <= 1.0f) {

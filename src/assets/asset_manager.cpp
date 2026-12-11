@@ -17,8 +17,8 @@ void AssetManager::InitializeGeometryPool() {
   constexpr std::size_t kMiB = 1024 * 1024;
 
   geometry_pool_ =
-      std::make_unique<GeometryPool>(256 * kMiB,   // Vertex buffer.
-                                     1024 * kMiB,  // Index buffer.
+      std::make_unique<GeometryPool>((1024+512) * kMiB,   // Vertex buffer.
+                                     (1024+1024+512) * kMiB,  // Index buffer.
                                      32 * kMiB);   // Cluster metadata buffer.
 }
 void AssetManager::BuildGeometryPayloads(AssetId id) {

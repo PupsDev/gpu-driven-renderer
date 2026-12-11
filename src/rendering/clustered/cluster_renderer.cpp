@@ -211,6 +211,9 @@ void ClusterRenderer::RenderIndirectGpuScene(const RenderContext& context,
   render_shader.SetInt("u_show_cluster_colors",
                        settings.show_cluster_colors ? 1 : 0);
 
+    render_shader.SetInt("u_show_triangle_colors",
+                         settings.show_triangle_colors ? 1 : 0);
+
   UploadLighting(render_shader, context.scene.lighting());
 
   glPolygonMode(GL_FRONT_AND_BACK,
@@ -336,6 +339,8 @@ void ClusterRenderer::RenderIndirectCpu(const RenderContext& context,
   shader.SetMat4("u_projection", projection);
 
   shader.SetInt("u_show_cluster_colors", settings.show_cluster_colors ? 1 : 0);
+    shader.SetInt("u_show_triangle_colors",
+                         settings.show_triangle_colors ? 1 : 0);
 
   UploadLighting(shader, context.scene.lighting());
 
@@ -546,6 +551,8 @@ void ClusterRenderer::RenderIndirectGpuPooled(const RenderContext& context,
 
   render_shader.SetInt("u_show_cluster_colors",
                        settings.show_cluster_colors ? 1 : 0);
+    render_shader.SetInt("u_show_triangle_colors",
+                         settings.show_triangle_colors ? 1 : 0);
 
   UploadLighting(render_shader, context.scene.lighting());
 

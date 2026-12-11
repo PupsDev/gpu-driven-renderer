@@ -395,8 +395,14 @@ void Application::Run() {
 
     glfwPollEvents();
     user_interface_->BeginFrame();
-    user_interface_->Draw(settings_, scene_, asset_manager_,
-                          render_engine_->statistics());
+
+      user_interface_->Draw(
+              settings_,
+              scene_,
+              asset_manager_,
+              render_engine_->statistics(),
+              camera_,
+              camera_animation_controller_);
 
     Update(delta_time);
     Render(delta_time);
@@ -406,6 +412,7 @@ void Application::Run() {
     window_->SwapBuffers();
   }
 }
+
 void Application::PrepareRenderingResources() {
   // Reclaim GPU memory from completed releases.
   asset_manager_.CollectGarbage();
@@ -436,33 +443,55 @@ void Application::PrepareRenderingResources() {
     asset_manager_.BuildPooledGeometry(instance.asset_id);
   }
 }
-void Application::Update(float delta_time) {
-  if (settings_.vsync != applied_vsync_) {
-    window_->set_vsync(settings_.vsync);
-    applied_vsync_ = settings_.vsync;
-  }
-  // Update input, camera and scene.
-  const bool capture_mouse = user_interface_->WantsMouseCapture();
+    void Application::UpdateCamera(float delta_time) {
 
-  camera_controller_.Update(camera_, *window_, capture_mouse);
+        if (!camera_animation_controller_.enabled() ||
+            camera_animation_controller_.recording()) {
 
-  if (!capture_mouse) {
-    const float scroll = user_interface_->scroll_offset();
+            camera_.ClearPoseOverride();
 
-    if (scroll != 0.0f) {
-      camera_controller_.OnScroll(camera_, scroll);
+            const bool capture_mouse =
+                    user_interface_->WantsMouseCapture();
+
+            camera_controller_.Update(
+                    camera_, *window_, capture_mouse);
+
+            if (!capture_mouse) {
+                const float scroll =
+                        user_interface_->scroll_offset();
+
+                if (scroll != 0.0f) {
+                    camera_controller_.OnScroll(
+                            camera_, scroll);
+                }
+            }
+        }
+
+        camera_animation_controller_.Update(
+                camera_, delta_time);
     }
-  }
+    void Application::Update(float delta_time) {
+        // Update application settings.
+        if (settings_.vsync != applied_vsync_) {
+            window_->set_vsync(settings_.vsync);
+            applied_vsync_ = settings_.vsync;
+        }
 
-  if (auto path = user_interface_->GetSelectedMeshPath()) {
-    try {
-      LoadMesh(*path);
-    } catch (const std::exception& e) {
-      std::cerr << "Failed to load mesh: " << e.what() << '\n';
+        // Update camera.
+        UpdateCamera(delta_time);
+
+        // Process mesh loading.
+        if (auto path = user_interface_->GetSelectedMeshPath()) {
+            try {
+                LoadMesh(*path);
+            } catch (const std::exception& e) {
+                std::cerr << "Failed to load mesh: "
+                          << e.what() << '\n';
+            }
+        }
+
+        PrepareRenderingResources();
     }
-  }
-  PrepareRenderingResources();
-}
 
 void Application::Render(float delta_time) {
   const int width = window_->framebuffer_width();

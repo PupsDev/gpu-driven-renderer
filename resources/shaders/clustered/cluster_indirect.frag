@@ -29,6 +29,7 @@ uniform float u_ambient_intensity;
 flat in uint v_cluster_id;
 
 uniform bool u_show_cluster_colors;
+uniform bool u_show_triangle_colors;
 
 vec3 EvaluateLight(
     Light light,
@@ -76,7 +77,7 @@ vec3 EvaluateLight(
          diffuse *
          attenuation;
 }
-vec3 GetClusterColor(uint id) {
+vec3 GetRandomColor(uint id) {
     id ^= id >> 16u;
     id *= 0x7feb352du;
     id ^= id >> 15u;
@@ -93,9 +94,14 @@ vec3 GetClusterColor(uint id) {
 }
 void main() {
 
-    vec3 base_color = u_show_cluster_colors
-        ? GetClusterColor(v_cluster_id)
-        : vec3(0.8);
+    vec3 base_color = vec3(0.8);
+
+    if (u_show_triangle_colors) {
+        base_color = GetRandomColor(uint(gl_PrimitiveID));
+    } else if (u_show_cluster_colors) {
+        base_color = GetRandomColor(v_cluster_id);
+    }
+
   vec3 N = cross(
       dFdx(v_world_position),
       dFdy(v_world_position));

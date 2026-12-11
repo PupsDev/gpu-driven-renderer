@@ -2,6 +2,8 @@
 #define RENDERER_CAMERA_CAMERA_H_
 
 #include <glm/glm.hpp>
+#include "camera/camera_pose.h"
+#include <optional>
 
 namespace renderer {
 class BoundingBox;
@@ -20,6 +22,16 @@ class Camera {
 
   glm::mat4 GetViewMatrix() const;
   glm::mat4 GetProjectionMatrix(float aspect_ratio) const;
+
+    [[nodiscard]] CameraPose GetPose() const;
+
+    void SetPose(const CameraPose& pose);
+
+    void ClearPoseOverride();
+
+    [[nodiscard]] bool HasPoseOverride() const {
+        return pose_override_.has_value();
+    }
 
   void Fit(const BoundingBox& bounds, float aspect_ratio, float padding = 1.2f);
 
@@ -44,6 +56,8 @@ class Camera {
   float fov_ = 45.0f;
   float near_plane_ = 0.001f;
   float far_plane_ = 100000.0f;
+
+    std::optional<CameraPose> pose_override_;
 };
 
 }  // namespace renderer

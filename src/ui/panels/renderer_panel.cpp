@@ -251,6 +251,10 @@ void DrawClusterVisualization(ClusterRenderSettings& settings) {
       "Cluster colors",
       &settings.show_cluster_colors);
 
+    ImGui::Checkbox(
+            "Triangle colors",
+            &settings.show_triangle_colors);
+
   DrawBoundingSphereSettings(settings);
 }
 

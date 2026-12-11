@@ -1,14 +1,29 @@
 #ifndef RENDERER_UI_PANELS_APPLICATION_PANEL_H_
 #define RENDERER_UI_PANELS_APPLICATION_PANEL_H_
+
 #include "ui/panel_layout.h"
+
 namespace renderer {
 
-struct ApplicationSettings;
+    struct ApplicationSettings;
+    struct PartitionSettings;
 
-void DrawApplicationPanel(
-    ApplicationSettings& settings,
-    const PanelRect& rect);
+    class Camera;
+    class CameraAnimationController;
 
-}  // namespace renderer
+    void DrawApplicationPanel(
+            ApplicationSettings& settings,
+            Camera& camera,
+            CameraAnimationController& animation,
+            const PanelRect& rect);
+
+    void DrawPartitioningPanel(
+            PartitionSettings& settings);
+
+    void DrawAnimationPanel(
+            Camera& camera,
+            CameraAnimationController& animation);
+
+} // namespace renderer
 
 #endif

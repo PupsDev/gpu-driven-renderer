@@ -10,6 +10,8 @@
 #include "ui/panels/application_panel.h"
 #include "ui/panels/scene_panel.h"
 #include "ui/panels/statistics_panel.h"
+
+#include "ui/panels/camera_animation_panel.h"
 namespace renderer {
 
 class Window;
@@ -30,8 +32,13 @@ class UserInterface {
   void DrawMainMenu();
   bool WantsMouseCapture() const;
   float scroll_offset() const;
-  void Draw(ApplicationSettings& settings, Scene& scene,
-            const AssetManager& assets, const RenderStatistics& statistics);
+    void Draw(
+            ApplicationSettings& settings,
+            Scene& scene,
+            const AssetManager& assets,
+            const RenderStatistics& statistics,
+            Camera& camera,
+            CameraAnimationController& animation);
 
 
  void SetExportCallback(
@@ -48,6 +55,7 @@ class UserInterface {
  FileBrowser save_browser_{FileBrowserMode::kSave};
   ScenePanel scene_panel_;
   StatisticsPanel statistics_panel_;
+    CameraAnimationPanel camera_animation_panel_;
 
 
   bool show_demo_window_ = true;

@@ -78,44 +78,48 @@ void UserInterface::SetExportCallback(
 }
 float UserInterface::scroll_offset() const { return ImGui::GetIO().MouseWheel; }
 
-void UserInterface::Draw(
-    ApplicationSettings& settings,
-    Scene& scene,
-    const AssetManager& assets,
-    const RenderStatistics& statistics) {
-  DrawMainMenu();
+    void UserInterface::Draw(
+            ApplicationSettings& settings,
+            Scene& scene,
+            const AssetManager& assets,
+            const RenderStatistics& statistics,
+            Camera& camera,
+            CameraAnimationController& animation){
 
-  const PanelLayout layout = PanelLayout::Compute();
+        DrawMainMenu();
 
-  // Left sidebar.
-  DrawApplicationPanel(
-      settings,
-      layout.application);
+        const PanelLayout layout = PanelLayout::Compute();
 
-  scene_panel_.Draw(
-      scene,
-      assets,
-      layout.scene);
+        DrawApplicationPanel(
+                settings,
+                camera,
+                animation,
+                layout.application);
 
-  // Right sidebar.
-  DrawRendererPanel(
-      settings.rendering,
-      layout.renderer);
+        scene_panel_.Draw(
+                scene,
+                assets,
+                layout.scene);
 
-  statistics_panel_.Draw(
-      statistics,
-      layout.statistics);
+        // Right sidebar.
+        DrawRendererPanel(
+                settings.rendering,
+                layout.renderer);
 
-  // File dialogs.
-  open_browser_.Draw();
-  save_browser_.Draw();
+        statistics_panel_.Draw(
+                statistics,
+                layout.statistics);
 
-  // Export requests.
-  if (auto path = save_browser_.GetSelectedPath()) {
-    if (on_export_clusters_) {
-      on_export_clusters_(*path);
+        // File dialogs.
+        open_browser_.Draw();
+        save_browser_.Draw();
+
+        // Export requests.
+        if (auto path = save_browser_.GetSelectedPath()) {
+            if (on_export_clusters_) {
+                on_export_clusters_(*path);
+            }
+        }
     }
-  }
-}
 
 }  // namespace renderer

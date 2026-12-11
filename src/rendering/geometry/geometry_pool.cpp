@@ -9,7 +9,7 @@
 #include "geometry/mesh.h"
 #include "geometry/clustering/clustered_mesh.h"
 #include "rendering/clustered/gpu_cluster.h"
-
+#include <iostream>
 namespace renderer {
 
 Allocation AllocateOrThrow(
@@ -334,7 +334,7 @@ GeometryHandle GeometryPool::Upload(const Mesh& mesh) {
 
   try {
     // Allocate vertex storage.
-    allocation.vertices = AllocateOrThrow(
+        allocation.vertices = AllocateOrThrow(
         vertex_allocator_,
         vertex_size,
         sizeof(glm::vec3),

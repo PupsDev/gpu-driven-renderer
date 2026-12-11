@@ -33,7 +33,36 @@ void Camera::Fit(const BoundingBox& bounds, float aspect_ratio, float padding) {
 
   far_plane_ = std::max(near_plane_ * 2.0f, (distance_ + radius) * 2.0f);
 }
+CameraPose Camera::GetPose() const {
+    if (pose_override_) {
+        return *pose_override_;
+    }
 
+    const glm::mat4 inverse_view =
+            glm::inverse(GetViewMatrix());
+
+    CameraPose pose;
+
+    pose.position = glm::vec3(inverse_view[3]);
+
+    pose.orientation = glm::normalize(
+            glm::quat_cast(glm::mat3(inverse_view)));
+
+    pose.fov = fov_;
+
+    return pose;
+}
+void Camera::SetPose(const CameraPose& pose) {
+    pose_override_ = pose;
+
+    pose_override_->orientation =
+            glm::normalize(pose.orientation);
+
+    fov_ = pose.fov;
+}
+void Camera::ClearPoseOverride() {
+    pose_override_.reset();
+}
 void Camera::Orbit(float delta_x, float delta_y) {
   yaw_ += delta_x;
   pitch_ += delta_y;
@@ -53,16 +82,28 @@ void Camera::Zoom(float delta) {
 }
 
 glm::vec3 Camera::GetPosition() const {
-  const float yaw = glm::radians(yaw_);
-  const float pitch = glm::radians(pitch_);
+    if (pose_override_) {
+        return pose_override_->position;
+    }
+    else
+    {
+        const float yaw = glm::radians(yaw_);
+        const float pitch = glm::radians(pitch_);
 
-  return target_ + glm::vec3(distance_ * std::cos(pitch) * std::sin(yaw),
-                             distance_ * std::sin(pitch),
-                             distance_ * std::cos(pitch) * std::cos(yaw));
+        return target_ + glm::vec3(distance_ * std::cos(pitch) * std::sin(yaw),
+                                   distance_ * std::sin(pitch),
+                                   distance_ * std::cos(pitch) * std::cos(yaw));
+    }
+
 }
 
 glm::vec3 Camera::GetForward() const {
-  return glm::normalize(target_ - GetPosition());
+    if (pose_override_) {
+        return pose_override_->orientation *
+               glm::vec3(0.0f, 0.0f, -1.0f);
+    }
+
+    return glm::normalize(target_ - GetPosition());
 }
 
 glm::vec3 Camera::GetRight() const {
@@ -74,7 +115,22 @@ glm::vec3 Camera::GetUp() const {
 }
 
 glm::mat4 Camera::GetViewMatrix() const {
-  return glm::lookAt(GetPosition(), target_, glm::vec3(0.0f, 1.0f, 0.0f));
+    if (pose_override_) {
+        const auto& pose = *pose_override_;
+
+        return glm::mat4_cast(
+                glm::conjugate(pose.orientation))
+               * glm::translate(
+                glm::mat4(1.0f),
+                -pose.position);
+    }
+
+    // Existing orbit camera implementation.
+
+    return glm::lookAt(
+            GetPosition(),
+            target_,
+            glm::vec3(0.0f, 1.0f, 0.0f));
 }
 
 glm::mat4 Camera::GetProjectionMatrix(float aspect_ratio) const {

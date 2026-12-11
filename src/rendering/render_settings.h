@@ -17,6 +17,7 @@ enum class ClusterSubmissionMode {
 
 struct ClusterRenderSettings {
   bool show_cluster_colors = true;
+  bool show_triangle_colors = false;
   bool frustum_culling = true;
 
   ClusterSubmissionMode submission_mode = ClusterSubmissionMode::kDirect;

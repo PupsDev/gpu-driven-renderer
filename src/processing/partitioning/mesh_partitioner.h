@@ -9,7 +9,7 @@ class Mesh;
 
 struct PartitionSettings {
   int target_cluster_size = 256;
-
+  bool connect_graph = true;
   float imbalance_tolerance = 1.05f;
 
   int seed = 42;
@@ -26,6 +26,7 @@ struct PartitionResult {
 
 class MeshPartitioner {
 public:
+
   static PartitionResult Partition(
       const Mesh& mesh,
       const PartitionSettings& settings = {});
@@ -34,6 +35,8 @@ public:
       const Mesh& mesh,
       int partition_count,
       const PartitionSettings& settings = {});
+
+    static void connectGraph(const Mesh& mesh, std::vector<std::vector<int>>& dualgraph);
 };
 
 }  // namespace renderer
